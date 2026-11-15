@@ -124,9 +124,15 @@ func align4k*(n: int): int {.inline.} = (n + 4095) and not 4095
 const
   ShmLeaseMagic* = 0x534C_4D48_53_00_01'u64
     ## "SHM LS" — identifies a shm_lease budget segment.
-  ShmLeaseFormatVersion* = 1'u32
+  ShmLeaseFormatVersion* = 2'u32
     ## Bumped on ANY change to the on-segment layout below. Attach fails loudly on
     ## a mismatch rather than reinterpreting foreign bytes.
+    ##
+    ## 2: the arbiter's epoch widened from 32 bits so it can never wrap — the
+    ## role word became `[epoch:0..46][ownerSlot:47..62][committed:63]` and a
+    ## ledger entry `[epoch:0..55][decision:56..63]`. No offset moved, but a
+    ## version-1 process would read the owner and the decision out of the wrong
+    ## bits, so the two must not share a segment.
   MaxBudgetWords* = 256
     ## Upper bound on budget records in one segment (machine + up to 255 pools).
     ## A bound exists so a corrupt header can never make an attacher compute a
@@ -218,11 +224,12 @@ func leaseSegmentSize*(budgetCount: int; requestSlots: int = 0): int {.inline.} 
   ## `requestSlots` M5 request slots.
   ##
   ## The request array is appended AFTER the budget records, and `requestSlots = 0`
-  ## reproduces M2's size exactly — so a segment created without an arbiter is
-  ## byte-for-byte the segment M2 created, and the format version does not move.
-  ## An M2-era segment read by an M5-aware process reports `LhOffRequestCount == 0`
-  ## and its arbiter view is simply unavailable, which is a graceful degrade rather
-  ## than a mismatch.
+  ## reproduces M2's size exactly — so a segment created without an arbiter has
+  ## M2's layout, and adding the request slots did not move the format version.
+  ## Such a segment reports `LhOffRequestCount == 0` and its arbiter view is simply
+  ## unavailable, which is a graceful degrade rather than a mismatch. (The version
+  ## did move later, to 2, when the arbiter epoch was widened; a segment written
+  ## by a version-1 process is refused at attach.)
   align4k(LeaseHeaderSize + budgetCount * BudgetRecordSize +
     requestSlots * RequestSlotSize)
 

@@ -80,12 +80,15 @@ build:
     nim c {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_kill_injection_d {{src-paths}} -d:shmLeaseScheduleHooks \
         -o:test-logs/test_shm_lease_kill_injection \
         tests/test_shm_lease_kill_injection.nim 2>&1 | tee -a test-logs/build.log
+    nim c {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_epoch_horizon_d {{src-paths}} -d:shmLeaseScheduleHooks \
+        -o:test-logs/test_shm_lease_epoch_horizon \
+        tests/test_shm_lease_epoch_horizon.nim 2>&1 | tee -a test-logs/build.log
 
 # Test: the whole suite. Deterministic — no flaky stress in `test`.
 test: test-unit test-integration test-waitword test-wait-integration \
       test-fence-shape test-obsring test-obs-integration test-arbiter \
       test-arbiter-integration test-starvation test-hooks test-reclaim \
-      test-kill-injection test-anchor
+      test-kill-injection test-epoch-horizon test-anchor
 
 # Unit: packed-budget arithmetic, fixed-claim-order enforcement, boot+pid+start-time
 # anchoring, over-release refusal, and the NEGATIVE controls proving the overcommit
@@ -328,6 +331,19 @@ test-kill-injection:
         tests/test_shm_lease_kill_injection.nim 2>&1 | \
         tee test-logs/test-kill-injection.log
 
+# The EPOCH HORIZON: the fence, the commit record and the answers keep working past
+# the 2^32 rounds a 32-bit epoch wrapped at, and at `EpochMax` the arbiter refuses
+# to mint another epoch instead of wrapping. Starts from the state that many
+# committed rounds leave and runs the real arbiter from there; one case pauses a
+# combiner at its commit CAS, hence `-d:shmLeaseScheduleHooks`.
+test-epoch-horizon:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p test-logs
+    nim c -r {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_epoch_horizon_d {{src-paths}} -d:shmLeaseScheduleHooks \
+        tests/test_shm_lease_epoch_horizon.nim 2>&1 | \
+        tee test-logs/test-epoch-horizon.log
+
 # Sanitizers over the in-process thread harness (the algorithm's memory ordering;
 # TSAN does NOT cross the process boundary, and it shadows by VIRTUAL address while
 # every process maps the segment at its own base — so the cross-mapping ordering is
@@ -397,6 +413,8 @@ lint-nim:
     nim check {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_reclaim_check {{src-paths}} tests/test_shm_lease_reclaim.nim 2>&1 | tee -a test-logs/lint-nim.log
     nim check {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_kill_injection_check {{src-paths}} -d:shmLeaseScheduleHooks \
         tests/test_shm_lease_kill_injection.nim 2>&1 | tee -a test-logs/lint-nim.log
+    nim check {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_epoch_horizon_check {{src-paths}} -d:shmLeaseScheduleHooks \
+        tests/test_shm_lease_epoch_horizon.nim 2>&1 | tee -a test-logs/lint-nim.log
     nim check {{nim-flags}} --nimcache:{{nimcache}}/tests/fence_shape_driver_check {{src-paths}} tests/fence_shape_driver.nim 2>&1 | tee -a test-logs/lint-nim.log
     nim check {{nim-flags}} --nimcache:{{nimcache}}/benchmarks/bench_wait_check {{src-paths}} benchmarks/bench_wait.nim 2>&1 | tee -a test-logs/lint-nim.log
     nim check {{nim-flags}} --nimcache:{{nimcache}}/benchmarks/bench_obsring_check {{src-paths}} benchmarks/bench_obsring.nim 2>&1 | tee -a test-logs/lint-nim.log

@@ -53,32 +53,47 @@ suite "M5 arbiter: the two words MV2 pinned":
     # word, so a CAS that changes the owner necessarily invalidates a CAS that
     # would set the flag. A layout that put the flag in another word would make
     # these two values differ in a word the acquisition never touches.
-    let w = roleWord(3'u16, 7'u32, false)
+    let w = roleWord(3'u16, 7'u64, false)
     check roleOwner(w) == 3'u16
-    check roleEpoch(w) == 7'u32
+    check roleEpoch(w) == 7'u64
     check not roleCommitted(w)
     check not roleIsFree(w)
-    let c = roleWord(3'u16, 7'u32, true)
+    let c = roleWord(3'u16, 7'u64, true)
     check roleCommitted(c)
-    check roleOwner(c) == 3'u16 and roleEpoch(c) == 7'u32
+    check roleOwner(c) == 3'u16 and roleEpoch(c) == 7'u64
     check w != c                      # ...and they are ONE word apart
-    check roleIsFree(roleWord(RoleNoOwner, 12'u32, true))
-    # The epoch occupies a full u32 and the owner does not bleed into it.
-    let big = roleWord(RoleNoOwner, 0xFFFF_FFFF'u32, true)
-    check roleEpoch(big) == 0xFFFF_FFFF'u32
+    check roleIsFree(roleWord(RoleNoOwner, 12'u64, true))
+    # The epoch occupies 47 bits — well past the 2^32 a u32 field wrapped at —
+    # and neither the owner nor the commit bit bleeds into it.
+    let big = roleWord(RoleNoOwner, EpochMax, true)
+    check roleEpoch(big) == EpochMax
+    check EpochMax == (1'u64 shl 47) - 1
     check roleOwner(big) == RoleNoOwner
+    check roleCommitted(big)
+    let past32 = roleWord(5'u16, 0x1_0000_0003'u64, false)
+    check roleEpoch(past32) == 0x1_0000_0003'u64
+    check roleOwner(past32) == 5'u16
+    check not roleCommitted(past32)
 
   test "ledger and state words round-trip, and a corrupt decision reads as none":
-    let e = ledgerWord(9'u32, ldGrant)
-    check ledgerEpoch(e) == 9'u32
+    let e = ledgerWord(9'u64, ldGrant)
+    check ledgerEpoch(e) == 9'u64
     check ledgerDec(e) == ldGrant
-    check ledgerDec(ledgerWord(0'u32, ldNone)) == ldNone
-    check ledgerDec(ledgerWord(1'u32, ldRefuse)) == ldRefuse
-    check ledgerDec(ledgerWord(1'u32, ldReleased)) == ldReleased
+    check ledgerDec(ledgerWord(0'u64, ldNone)) == ldNone
+    check ledgerDec(ledgerWord(1'u64, ldRefuse)) == ldRefuse
+    check ledgerDec(ledgerWord(1'u64, ldReleased)) == ldReleased
     # A byte that is not a decision must decode as `ldNone` rather than be cast
     # into the enum: a corrupt word must not become undefined behaviour in a
     # process that is about to decide admission on it.
-    check ledgerDec(uint64(0x7B'u8) shl 32) == ldNone
+    check ledgerDec(uint64(0x7B'u8) shl 56) == ldNone
+    # A stamp past 2^32 keeps its high bits and does not disturb the decision.
+    let wide = ledgerWord(EpochMax, ldGrant)
+    check ledgerEpoch(wide) == EpochMax
+    check ledgerDec(wide) == ldGrant
+    # The wait value is the epoch's low 32 bits — the one truncation.
+    check waitValueOf(0x1_0000_0006'u64) == 6'u32
+    check answerWouldNotMove(0x1_0000_0006'u64, 6'u32)
+    check not answerWouldNotMove(0x1_0000_0007'u64, 6'u32)
     let s = stateWord(rqPending, 0x123456'u32, 0xDEADBEEF'u32)
     check stateOf(s) == rqPending
     check stateGen(s) == 0x123456'u32
@@ -98,11 +113,12 @@ suite "M5 arbiter: binding to a lease segment":
     check v.available
     check v.slotCount == Slots
     check v.capacity == Cap
-    check v.combineSeq() == 0'u32
+    check v.combineSeq() == 0'u64
     check roleIsFree(v.roleSnapshot())
 
     # M2 IS BYTE-FOR-BYTE UNTOUCHED: no request slots means the M2 size exactly,
-    # and the format version does not move. This is what lets M5 extend the shared
+    # and adding the slots did not move the format version (widening the epoch
+    # later did, to 2; see `ShmLeaseFormatVersion`). This is what lets M5 extend the shared
     # structure in place, as `RunQuota-Shared-Memory-Structures.md` requires,
     # without invalidating a segment M2 wrote.
     check leaseSegmentSize(1) == leaseSegmentSize(1, 0)
@@ -156,7 +172,7 @@ suite "M5 arbiter: a combine round":
 
     var r: CombineRound
     check a.tryCombine(r) == cbCommitted
-    check r.epoch == 1'u32
+    check r.epoch == 1'u64
     check r.owner == 0'u16
     check r.grants == 2
     check r.decisionCount == 3
@@ -169,8 +185,8 @@ suite "M5 arbiter: a combine round":
     # decision carries that stamp, and the budget CACHE equals what the ledger
     # says is left. Constraint 2 is this equality, and nothing decremented.
     let v = a.view
-    check v.combineSeq() == 1'u32
-    check ledgerEpoch(v.ledgerAt(0)) == 1'u32
+    check v.combineSeq() == 1'u64
+    check ledgerEpoch(v.ledgerAt(0)) == 1'u64
     check ledgerDec(v.ledgerAt(0)) == ldGrant
     check ledgerDec(v.ledgerAt(2)) == ldNone     # still undecided, still pending
     check v.heldSum() == vec(6, 8, 2, 20)
@@ -210,8 +226,8 @@ suite "M5 arbiter: a combine round":
     # `tests/test_shm_lease_hooks.nim`, and by the same file's recovery test, where
     # a republication that DOES happen is asserted to deliver exactly one answer.
     check r2.wakes == 0
-    check v.combineSeq() == 1'u32                # ...and NO EPOCH WAS BURNED
-    check roleEpoch(v.roleSnapshot()) == 1'u32
+    check v.combineSeq() == 1'u64                # ...and NO EPOCH WAS BURNED
+    check roleEpoch(v.roleSnapshot()) == 1'u64
     check v.valueAt(0) == 1'u32                  # the collected slot did not move
 
     # Release, then combine: the freed capacity is redistributed and the waiter is
@@ -255,12 +271,12 @@ suite "M5 arbiter: a combine round":
     var a = mkClient(l, 0)
     var r: CombineRound
     check a.tryCombine(r) == cbNoWork
-    check roleEpoch(a.view.roleSnapshot()) == 0'u32
+    check roleEpoch(a.view.roleSnapshot()) == 0'u64
     check a.publishRequest(vec(1, 1, 1, 1)) == psPublished
     check a.tryCombine(r) == cbCommitted
-    check roleEpoch(a.view.roleSnapshot()) == 1'u32
+    check roleEpoch(a.view.roleSnapshot()) == 1'u64
     check a.tryCombine(r) == cbNoWork
-    check roleEpoch(a.view.roleSnapshot()) == 1'u32
+    check roleEpoch(a.view.roleSnapshot()) == 1'u64
     var lv = l
     lv.detach()
 
@@ -356,19 +372,19 @@ suite "M5 constraint 1: the commit CAS is the CAS the steal invalidates":
     # A holds the role at epoch 1, uncommitted — the state a combiner is in for
     # the whole of its round.
     var free = v.roleSnapshot()
-    check v.casRoleWord(free, roleWord(0'u16, 1'u32, false))
+    check v.casRoleWord(free, roleWord(0'u16, 1'u64, false))
 
     # B steals it. EVERY acquisition bumps the epoch, because the epoch is the
     # fence.
     var observed = v.roleSnapshot()
-    check v.casRoleWord(observed, roleWord(1'u16, 2'u32, false))
+    check v.casRoleWord(observed, roleWord(1'u16, 2'u64, false))
 
     # A resumes and executes its commit. It MUST fail: the word it is CASing is
     # the word the steal replaced.
-    var stale = roleWord(0'u16, 1'u32, false)
-    check not v.casRoleWord(stale, roleWord(0'u16, 1'u32, true))
+    var stale = roleWord(0'u16, 1'u64, false)
+    check not v.casRoleWord(stale, roleWord(0'u16, 1'u64, true))
     check roleOwner(v.roleSnapshot()) == 1'u16
-    check roleEpoch(v.roleSnapshot()) == 2'u32
+    check roleEpoch(v.roleSnapshot()) == 2'u64
     check not roleCommitted(v.roleSnapshot())
 
     # THE COUNTERFACTUAL, and it is what makes the assertion above evidence rather
@@ -376,9 +392,9 @@ suite "M5 constraint 1: the commit CAS is the CAS the steal invalidates":
     # SEPARATE sequence word, and nothing the steal touched invalidates that. A's
     # stale commit would have succeeded — which is exactly the half-applied,
     # half-discarded round the model finds.
-    check v.combineSeq() == 0'u32
+    check v.combineSeq() == 0'u64
     v.storeCombineSeq(1'u32)
-    check v.combineSeq() == 1'u32     # the stale commit LANDS in the other word
+    check v.combineSeq() == 1'u64     # the stale commit LANDS in the other word
     var lv = l
     lv.detach()
 
@@ -661,7 +677,7 @@ suite "M5 constraint 4: the steal detector needs both halves":
     let v = a.view
     check b.publishRequest(vec(1, 1, 1, 1)) == psPublished
     var cur = v.roleSnapshot()
-    check v.casRoleWord(cur, roleWord(0'u16, 1'u32, false))   # A holds it
+    check v.casRoleWord(cur, roleWord(0'u16, 1'u64, false))   # A holds it
     b.stealAfterNs = -1                # timeout half OFF
     b.anchorProbeAfterNs = 0           # anchor half ON, and A is alive
     var r: CombineRound
@@ -691,7 +707,7 @@ suite "M5 constraint 4: the steal detector needs both halves":
     check v.ownerAnchorVerdict(0) == avOwnerGone
     check b.publishRequest(vec(1, 1, 1, 1)) == psPublished
     var cur = v.roleSnapshot()
-    check v.casRoleWord(cur, roleWord(0'u16, 1'u32, false))
+    check v.casRoleWord(cur, roleWord(0'u16, 1'u64, false))
     b.stealAfterNs = 3600_000_000_000'i64        # an hour: the timeout cannot fire
     b.anchorProbeAfterNs = 0
     var r: CombineRound
@@ -714,7 +730,7 @@ suite "M5 constraint 4: the steal detector needs both halves":
     let v = a.view
     check b.publishRequest(vec(1, 1, 1, 1)) == psPublished
     var cur = v.roleSnapshot()
-    check v.casRoleWord(cur, roleWord(0'u16, 1'u32, false))
+    check v.casRoleWord(cur, roleWord(0'u16, 1'u64, false))
     check v.ownerAnchorVerdict(0) == avLive      # the anchor CANNOT help here
     b.stealAfterNs = 0
     b.anchorProbeAfterNs = 3600_000_000_000'i64  # anchor half effectively off
@@ -763,7 +779,7 @@ suite "M5: publishGrant's precondition is now satisfied BY CONSTRUCTION":
     var r: CombineRound
     check a.tryCombine(r) == cbCommitted
     let payload = cast[ptr uint64](addr v.base[v.slotOffset(0) + RqOffOutcome])
-    payload[] = ledgerWord(ledgerEpoch(payload[]) + 7'u32, ldGrant)
+    payload[] = ledgerWord(ledgerEpoch(payload[]) + 7'u64, ldGrant)
     check a.collectAnswer() == ansIncoherent
     var lv = l
     lv.detach()
@@ -967,7 +983,7 @@ suite "M6 rule 2: the OLDEST blocked request holds capacity idle":
     let epoch0 = roleEpoch(v.roleSnapshot())
     check c.tryCombine(r) == cbNoWork
     check roleEpoch(v.roleSnapshot()) == epoch0
-    check v.combineSeq() == 1'u32
+    check v.combineSeq() == 1'u64
 
     # THE CONTROL: the identical board with the reservation switched off. C is
     # grantable, a round runs, and the 2 free slots go to the request that arrived

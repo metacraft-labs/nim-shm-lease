@@ -163,7 +163,7 @@ type
                      ## checks the ORDER as well as the outcomes — see `replay`.
 
   LoggedRound = object
-    epoch: uint32
+    epoch: uint64
     owner: uint16
     decisionCount: uint16
     heldMask: uint64

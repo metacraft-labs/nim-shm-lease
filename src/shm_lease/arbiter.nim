@@ -29,7 +29,7 @@
 ##    from, resumed, and commits a round the stealer had already discarded.
 ##    MV2 states the necessary condition as a LAYOUT constraint: either reserved
 ##    word may carry it, but the commit must not land in a word the steal did not
-##    touch. This module puts the flag in the role word (bit 48).
+##    touch. This module puts the flag in the role word (bit 63).
 ##
 ## 2. **The budget word is a CACHE derived from the stamped ledger, never
 ##    incrementally decremented.** `refreshBudgetCache` recomputes
@@ -77,7 +77,7 @@
 ## ===========================================================================
 ##
 ## ROLE WORD (`LhOffReserved2`, one u64, CAS-mutated):
-##   `[epoch:0..31][ownerSlot:32..47][committed:48]`. The epoch increases on EVERY
+##   `[epoch:0..46][ownerSlot:47..62][committed:63]`. The epoch increases on EVERY
 ##   acquisition, clean or stolen, because it is the fence: after it, the previous
 ##   owner's ledger CASes — which all carry its own epoch as the expected value —
 ##   can no longer match. The owner is a SLOT INDEX rather than a pid, and the
@@ -90,7 +90,7 @@
 ##   word is both the durable record of "was this round applied" that the transport
 ##   spec asks for and the switch that makes a whole round take effect at once.
 ##
-## PER-SLOT LEDGER ENTRY (`RqOffLedger`, one u64): `[epoch:0..31][decision:32..39]`.
+## PER-SLOT LEDGER ENTRY (`RqOffLedger`, one u64): `[epoch:0..55][decision:56..63]`.
 ##   EVERY mutation of it is a CAS whose expected value carries an epoch, which is
 ##   what makes a stale combiner's write FAIL rather than corrupt. The GRANTED
 ##   AMOUNT is not stored here: it is the slot's `want`, which its owner writes
@@ -302,15 +302,17 @@ const
   # verbatim. Each waiter therefore has its OWN wait word, which is the rule M3
   # established ("a shared wait word reintroduces the herd by construction").
   RqOffValue* = 0        ## u32 — the wait word. Its value IS THE COMBINE EPOCH of
-                         ## the published answer. Never `value + 1` (constraint 3).
+                         ## the published answer, truncated to its low 32 bits
+                         ## (`waitValueOf`). Never `value + 1` (constraint 3).
   RqOffWaiters* = 4      ## u32 — M3's waiter count; what gates the wake syscall
   RqOffState* = 8        ## u64 — `[baseVal:0..31][gen:32..55][state:56..63]`
   RqOffWant* = 16        ## u64 — packed `ResourceVec`, written BEFORE the state is
                          ## published and immutable until the outcome is collected
-  RqOffLedger* = 24      ## u64 — `[epoch:0..31][decision:32..39]`, CAS-only
-  RqOffOutcome* = 32     ## u64 — the PUBLISHED payload: the same encoding, so the
-                         ## epoch inside it is the tag that must equal the value
-                         ## the waiter observed
+  RqOffLedger* = 24      ## u64 — `[epoch:0..55][decision:56..63]`, CAS-only
+  RqOffOutcome* = 32     ## u64 — the PUBLISHED payload: the same encoding, its
+                         ## stamp field holding the WAIT VALUE it was published
+                         ## with, which is the tag that must equal the value the
+                         ## waiter observed
   RqOffOwnerPid* = 40    ## u64 — anchor: the client that registered this slot
   RqOffOwnerStart* = 48  ## u64 — anchor: its start time (defeats pid reuse)
   RqOffTicket* = 56      ## u64 — **M6**: the ARRIVAL TICKET, a monotonic-clock
@@ -343,6 +345,22 @@ const
 
   RoleNoOwner* = 0xFFFF'u16
     ## The role word's "unowned" owner field.
+
+  EpochBits* = 47
+    ## Width of the combine epoch in the role word. The epoch is the arbiter's
+    ## FENCE and its commit record — a stamp is effective iff it is `<= cseq`,
+    ## and the raise pass restamps every entry below the new epoch — so both
+    ## rest on it only ever increasing. It therefore NEVER WRAPS: 47 bits is
+    ## what the role word has left beside a 16-bit owner and the commit bit,
+    ## and at a sustained 10^6 acquisitions per second it lasts about 4.4 years
+    ## of one segment's life (segments do not outlive a boot). It was 32 bits,
+    ## which the measured 78–111k grants/s exhausts in hours to days.
+  EpochMax* = (1'u64 shl EpochBits) - 1
+    ## The last epoch a round may run at. `tryCombine` refuses to mint a larger
+    ## one (`cbEpochExhausted`) rather than wrap: the arbiter on that segment
+    ## stops admitting, fail-closed, and the segment must be recreated.
+  LedgerEpochMask = (1'u64 shl 56) - 1
+    ## The ledger entry's (and published payload's) stamp field.
 
   DefaultStealAfterNs* = 250_000_000'i64
     ## The bounded timeout half of constraint 4. A wrongly early fire costs a
@@ -433,6 +451,9 @@ type
     cbRoleBusy      ## someone else holds the role and is not (yet) stealable
     cbLostRace      ## the acquisition CAS was lost to another client
     cbFenced        ## this combiner was STOLEN FROM mid-round and abandoned it
+    cbEpochExhausted ## the role word is at `EpochMax`: no further round can be
+                    ## minted on this segment without wrapping the fence, so
+                    ## none is. Fail-closed; recreate the segment.
     cbUnavailable   ## the view is not attached / the platform has no primitive
 
   DecisionKind* = enum
@@ -460,7 +481,7 @@ type
     ## The outcome record of one combine attempt. A plain object with fixed-size
     ## arrays: filling it allocates nothing.
     status*: CombineStatus
-    epoch*: uint32
+    epoch*: uint64
     owner*: uint16
     stolen*: bool
     heldMask*: uint64     ## which slots held an EFFECTIVE grant when the scan
@@ -631,26 +652,51 @@ type
 # WORD ENCODINGS — pure, portable, and testable on every platform.
 # ---------------------------------------------------------------------------
 
-func roleWord*(owner: uint16; epoch: uint32; committed: bool): uint64 {.inline.} =
-  ## `[epoch:0..31][ownerSlot:32..47][committed:48]`. One word, so the acquisition
-  ## CAS and the commit CAS contend for the same bytes — constraint 1.
-  uint64(epoch) or (uint64(owner) shl 32) or (if committed: 1'u64 shl 48 else: 0'u64)
+func roleWord*(owner: uint16; epoch: uint64; committed: bool): uint64 {.inline.} =
+  ## `[epoch:0..46][ownerSlot:47..62][committed:63]`. One word, so the acquisition
+  ## CAS and the commit CAS contend for the same bytes — constraint 1. The epoch
+  ## is masked to `EpochBits`; `tryCombine` never mints one above `EpochMax`, so
+  ## the mask only ever matters to a caller passing garbage.
+  (epoch and EpochMax) or (uint64(owner) shl EpochBits) or
+    (if committed: 1'u64 shl 63 else: 0'u64)
 
-func roleEpoch*(w: uint64): uint32 {.inline.} = uint32(w and 0xFFFF_FFFF'u64)
-func roleOwner*(w: uint64): uint16 {.inline.} = uint16((w shr 32) and 0xFFFF'u64)
-func roleCommitted*(w: uint64): bool {.inline.} = ((w shr 48) and 1'u64) != 0'u64
+func roleEpoch*(w: uint64): uint64 {.inline.} = w and EpochMax
+func roleOwner*(w: uint64): uint16 {.inline.} =
+  uint16((w shr EpochBits) and 0xFFFF'u64)
+func roleCommitted*(w: uint64): bool {.inline.} = ((w shr 63) and 1'u64) != 0'u64
 func roleIsFree*(w: uint64): bool {.inline.} = roleOwner(w) == RoleNoOwner
 
-func ledgerWord*(epoch: uint32; dec: LedgerDecision): uint64 {.inline.} =
-  uint64(epoch) or (uint64(ord(dec)) shl 32)
+func ledgerWord*(epoch: uint64; dec: LedgerDecision): uint64 {.inline.} =
+  ## `[epoch:0..55][decision:56..63]`. The field is wider than `EpochBits`; every
+  ## stamp a round writes is a role-word epoch, so it never exceeds `EpochMax`.
+  (epoch and LedgerEpochMask) or (uint64(ord(dec)) shl 56)
 
-func ledgerEpoch*(w: uint64): uint32 {.inline.} = uint32(w and 0xFFFF_FFFF'u64)
+func ledgerEpoch*(w: uint64): uint64 {.inline.} = w and LedgerEpochMask
+
+func waitValueOf*(epoch: uint64): uint32 {.inline.} =
+  ## The value a waiter's 32-bit wait word is moved to when it is answered at
+  ## `epoch`: the epoch's LOW 32 BITS. The wait word cannot be wider — a futex
+  ## and `os_sync_wait_on_address` both wait on 32 bits — so it is the one place
+  ## the epoch is truncated, and the one comparison that truncation could break
+  ## (an answer whose value equals the value the waiter parked on) is excluded by
+  ## the round itself: see `answerWouldNotMove`.
+  uint32(epoch and 0xFFFF_FFFF'u64)
+
+func answerWouldNotMove*(epoch: uint64; baseVal: uint32): bool {.inline.} =
+  ## True when answering a request at `epoch` would write the value its waiter
+  ## already sees. That happens only when the slot was last answered exactly a
+  ## multiple of 2^32 epochs ago, but then it is total: the waiter cannot tell
+  ## the answer arrived, and `publishOne` reads the unmoved word as "already
+  ## published" and never wakes it. The scan therefore does not decide such a
+  ## request at this epoch; the next round mints `epoch + 1`, whose low 32 bits
+  ## differ, and decides it there.
+  waitValueOf(epoch) == baseVal
 
 func ledgerDec*(w: uint64): LedgerDecision {.inline.} =
   ## Decoded defensively: an out-of-range byte reads as `ldNone` rather than
   ## being cast into the enum, because a corrupt word must not become undefined
   ## behaviour in a process that is about to decide admission on it.
-  case uint8((w shr 32) and 0xFF'u64)
+  case uint8((w shr 56) and 0xFF'u64)
   of 1'u8: ldGrant
   of 2'u8: ldRefuse
   of 3'u8: ldReleased
@@ -768,9 +814,12 @@ when arbiterSupported:
     if not v.available: return roleWord(RoleNoOwner, 0, true)
     loadU64Acquire(v.base, v.roleOff)
 
-  proc combineSeq*(v: ArbiterView): uint32 {.inline.} =
+  proc combineSeq*(v: ArbiterView): uint64 {.inline.} =
+    ## The whole u64. It used to be truncated to 32 bits, which is half of why
+    ## the sequence froze at 2^32 - 1: it must be compared at the width the
+    ## epoch is minted at.
     if not v.available: return 0
-    uint32(loadU64Acquire(v.base, v.seqOff) and 0xFFFF_FFFF'u64)
+    loadU64Acquire(v.base, v.seqOff)
 
   proc casRoleWord*(v: ArbiterView; expected: var uint64;
       desired: uint64): bool {.inline.} =
@@ -785,7 +834,7 @@ when arbiterSupported:
     result = casU64(v.base, v.roleOff, expected, desired)
     scheduleHook(slpAfterRoleCas)
 
-  proc storeCombineSeq*(v: ArbiterView; e: uint32) =
+  proc storeCombineSeq*(v: ArbiterView; e: uint64) =
     ## RAW monotone store on the combine-sequence word — the ALTERNATIVE DESIGN's
     ## commit, and the counterfactual half of constraint 1's evidence. It exists so
     ## a test can show that this write is NOT invalidated by a steal, which is
@@ -794,8 +843,8 @@ when arbiterSupported:
     ## in the shipping path calls it; the round commits in the role word.
     if not v.available: return
     var cur = loadU64Acquire(v.base, v.seqOff)
-    while uint32(cur and 0xFFFF_FFFF'u64) < e:
-      if casU64(v.base, v.seqOff, cur, uint64(e)): return
+    while cur < e:
+      if casU64(v.base, v.seqOff, cur, e): return
 
   proc ledgerAt*(v: ArbiterView; slot: int): uint64 {.inline.} =
     loadU64Acquire(v.base, v.slotOffset(slot) + RqOffLedger)
@@ -822,7 +871,7 @@ when arbiterSupported:
   proc waitersAt*(v: ArbiterView; slot: int): uint32 {.inline.} =
     waitWordWaiters(v.base, v.slotOffset(slot))
 
-  func isEffectiveGrant(entry: uint64; cseq: uint32): bool {.inline.} =
+  func isEffectiveGrant(entry: uint64; cseq: uint64): bool {.inline.} =
     ## THE definition of "this slot holds capacity": a GRANT whose stamp has been
     ## swept up by the committed sequence. Everything the budget is derived from
     ## goes through this one predicate.
@@ -953,14 +1002,14 @@ when arbiterSupported:
     if e == 0: return false
     var cur = loadU64Acquire(v.base, v.seqOff)
     result = false
-    while uint32(cur and 0xFFFF_FFFF'u64) < e:
+    while cur < e:
       scheduleHook(slpBeforeSeqAdvance)
-      if casU64(v.base, v.seqOff, cur, uint64(e)):
+      if casU64(v.base, v.seqOff, cur, e):
         return true
 
   proc sequenceNeedsRepair*(v: ArbiterView): bool {.inline.} =
     let r = v.roleSnapshot()
-    roleCommitted(r) and roleEpoch(r) > v.combineSeq() and roleEpoch(r) > 0'u32
+    roleCommitted(r) and roleEpoch(r) > v.combineSeq() and roleEpoch(r) > 0'u64
 
   # --- the requester side ----------------------------------------------------
 
@@ -1061,7 +1110,7 @@ when arbiterSupported:
     if stateOf(st) != rqPending: return ansNone
     if observed == stateBaseVal(st): return ansNone
     let payload = loadU64Acquire(c.view.base, off + RqOffOutcome)
-    if ledgerEpoch(payload) != observed: return ansIncoherent
+    if ledgerEpoch(payload) != uint64(observed): return ansIncoherent
     c.baseVal = observed
     case ledgerDec(payload)
     of ldGrant:
@@ -1380,7 +1429,7 @@ when arbiterSupported:
       let entry = ledgerAt(v, i)
       let dec = ledgerDec(entry)
       if (dec == ldGrant or dec == ldRefuse) and ledgerEpoch(entry) <= cseq and
-          valueAt(v, i) != ledgerEpoch(entry):
+          valueAt(v, i) != waitValueOf(ledgerEpoch(entry)):
         return true                                    # DECIDED, UNPUBLISHED
 
     # THE DECISION CLAUSES, under M6's policy: the same order, the same fit test,
@@ -1419,10 +1468,10 @@ when arbiterSupported:
     var observed = valueAt(c.view, slot)
     let newVal =
       if amCounterPublish in c.mutations: observed + 1'u32   # THE MUTATION
-      else: ledgerEpoch(entry)
+      else: waitValueOf(ledgerEpoch(entry))
     if observed == newVal: return
     storeU64Release(c.view.base, off + RqOffOutcome,
-      ledgerWord(newVal, ledgerDec(entry)))
+      ledgerWord(uint64(newVal), ledgerDec(entry)))
     scheduleHook(slpBeforeGrantPublish)
     if not casU32Release(c.view.base, off + RqOffValue, observed, newVal):
       return                       # somebody else published this answer already
@@ -1525,7 +1574,17 @@ when arbiterSupported:
       inc c.stats.roundsNoWork
       r.status = cbNoWork
       return cbNoWork
-    let epoch = roleEpoch(observed) + 1'u32
+    if roleEpoch(observed) >= EpochMax:
+      # THE EPOCH NEVER WRAPS. `epoch + 1` would be 0 in the role word's field,
+      # and at 0 the sequence repair refuses to record a commit, every later
+      # stamp compares `<=` the frozen `cseq` and counts as effective before it
+      # is committed, and the raise pass stops fencing anything. Refusing here,
+      # before the acquisition CAS, leaves the segment exactly as it was: grants
+      # already held stay held and can still be released, and nothing new is
+      # admitted. Fail-closed is the only safe answer a wrapped fence admits.
+      r.status = cbEpochExhausted
+      return cbEpochExhausted
+    let epoch = roleEpoch(observed) + 1'u64
     scheduleHook(slpBeforeRoleCas)
     let won = casU64(v.base, v.roleOff, observed,
       roleWord(uint16(c.slot), epoch, false))
@@ -1605,6 +1664,12 @@ when arbiterSupported:
       var entry = ledgerAt(v, i)
       if ledgerEpoch(entry) != epoch or ledgerDec(entry) != ldNone: continue
       if valueAt(v, i) != stateBaseVal(st): continue  # already answered
+      # An answer at this epoch would not move this waiter's 32-bit wait word
+      # (`answerWouldNotMove`): leave the request undecided — not pending, not a
+      # reservation head — for the next round, whose epoch differs in its low
+      # 32 bits. If nothing else is decided this round abandons uncommitted (4b)
+      # and the next acquisition mints `epoch + 1` all the same.
+      if answerWouldNotMove(epoch, stateBaseVal(st)): continue
       let want = unpackVec(wantAt(v, i))
       # THE FIT TEST. `amBlindFit` is the mutation: deciding every request in the
       # round against the view the round STARTED with is the single most plausible
@@ -1788,10 +1853,10 @@ else:
   proc slotOffset*(v: ArbiterView; slot: int): int = v.slotsOff + slot * RequestSlotSize
   proc initArbiterArea*(base: ShmBase; slotsOff: int; slotCount: int) = discard
   proc roleSnapshot*(v: ArbiterView): uint64 = roleWord(RoleNoOwner, 0, true)
-  proc combineSeq*(v: ArbiterView): uint32 = 0
+  proc combineSeq*(v: ArbiterView): uint64 = 0
   proc casRoleWord*(v: ArbiterView; expected: var uint64;
     desired: uint64): bool = false
-  proc storeCombineSeq*(v: ArbiterView; e: uint32) = discard
+  proc storeCombineSeq*(v: ArbiterView; e: uint64) = discard
   proc ledgerAt*(v: ArbiterView; slot: int): uint64 = 0
   proc wantAt*(v: ArbiterView; slot: int): uint64 = 0
   proc ticketAt*(v: ArbiterView; slot: int): uint64 = 0

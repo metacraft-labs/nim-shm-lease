@@ -267,6 +267,23 @@ testing the ledger or the payload deadlocks the model — and a combine round mu
 bounded, allocation-free and syscall-free, which is measured at **zero syscalls**
 against a forced-syscall control.
 
+**The epoch never wraps.** The fence and the commit record both rest on the epoch
+only ever increasing: an entry is effective iff its stamp is `<= cseq`, and the
+raise pass restamps every entry below the new epoch. The epoch is therefore 47 bits
+in the role word (`[epoch:0..46][ownerSlot:47..62][committed:63]`, ledger entries
+`[epoch:0..55][decision:56..63]`, lease format version 2), which lasts about 4.4
+years of a segment's life at a sustained 10^6 acquisitions per second. At
+`EpochMax` `tryCombine` returns `cbEpochExhausted` instead of minting another: the
+arbiter stops admitting on that segment, held grants can still be released, and the
+segment must be recreated. It used to be 32 bits, which the measured 78–111k
+grants/s exhausts in hours to days; past the wrap `cseq` froze, every later stamp
+counted as effective before it was committed, and the raise pass stopped fencing.
+The waiter's wait word is still 32 bits (a futex waits on 32 bits), so it carries
+the epoch's low half, and a round does not answer a request at an epoch whose low
+half equals the value its waiter parked on — the next round's does.
+`tests/test_shm_lease_epoch_horizon.nim` drives all of this through the real
+arbiter.
+
 M3's `publishGrant` carried a documented precondition — _at most one outstanding
 grant per slot_ — that it could not enforce. M5 satisfies it **by construction**:
 `publishRequest` refuses a slot whose ledger entry is an outstanding grant, so a
