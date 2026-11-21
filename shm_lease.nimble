@@ -55,3 +55,7 @@ task test, "Build + run the nim-shm-lease test suite":
   # the seams exist at every CAS/publish/wait/wake site and are behaviour-preserving.
   exec "nim c -r " & nimFlags & siblingPaths() &
     "-d:shmLeaseScheduleHooks tests/test_shm_lease_hooks.nim"
+  # Every segment creator on a full file system reports unavailable instead of
+  # dying of SIGBUS (Linux; a private tmpfs in a mount namespace of its own).
+  exec "nim c -r " & nimFlags & siblingPaths() &
+    "tests/test_shm_lease_full_filesystem.nim"

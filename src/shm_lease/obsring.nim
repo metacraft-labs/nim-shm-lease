@@ -314,6 +314,7 @@ proc decodeObsTag*(buf: openArray[byte]; tag: var ObsTag): bool =
   true
 
 when obsRingSupported:
+  import ./backing
   import ./hooks
   import ./waitword
   import std/[os, posix, times]
@@ -469,6 +470,11 @@ when obsRingSupported:
     let tfd = open(tmp.cstring, O_RDWR or O_CREAT or O_EXCL, 0o600)
     if tfd < 0: return
     if ftruncate(tfd, Off(size)) != 0:
+      discard close(tfd); discard unlink(tmp.cstring); return
+    # Every block is allocated before the mapping exists, so a full file system
+    # (or one the user is over quota on) refuses here with an errno, rather than
+    # faulting the first store below with SIGBUS. See `backing.nim`.
+    if allocateBacking(tfd, size) != 0:
       discard close(tfd); discard unlink(tmp.cstring); return
     let base = mapFd(tfd, size, nil)
     if base.isNil:

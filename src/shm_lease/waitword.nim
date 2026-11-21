@@ -167,6 +167,7 @@ when waitWordSupported:
   # otherwise report it, and that cross-check exists precisely to keep the portable
   # arm clean rather than merely compiling.
   import ./hooks
+  import ./backing
   import std/[os, posix, times]
 
   type ShmBase = ptr UncheckedArray[byte]
@@ -712,6 +713,11 @@ static int shmLeaseWwWake(void *addr, int all, int shared, int *errOut) {
     let tfd = open(tmp.cstring, O_RDWR or O_CREAT or O_EXCL, 0o600)
     if tfd < 0: return
     if ftruncate(tfd, Off(size)) != 0:
+      discard close(tfd); discard unlink(tmp.cstring); return
+    # Every block is allocated before the mapping exists, so a full file system
+    # (or one the user is over quota on) refuses here with an errno, rather than
+    # faulting the first store below with SIGBUS. See `backing.nim`.
+    if allocateBacking(tfd, size) != 0:
       discard close(tfd); discard unlink(tmp.cstring); return
     let base = mapFd(tfd, size, nil)
     if base.isNil:

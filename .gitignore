@@ -23,6 +23,7 @@ tests/test_shm_lease_starvation
 tests/test_shm_lease_reclaim
 tests/test_shm_lease_kill_injection
 tests/test_shm_lease_epoch_horizon
+tests/test_shm_lease_full_filesystem
 tests/test_nimcache_is_worktree_local
 benchmarks/bench_claim
 benchmarks/bench_wait

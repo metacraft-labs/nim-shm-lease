@@ -83,12 +83,15 @@ build:
     nim c {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_epoch_horizon_d {{src-paths}} -d:shmLeaseScheduleHooks \
         -o:test-logs/test_shm_lease_epoch_horizon \
         tests/test_shm_lease_epoch_horizon.nim 2>&1 | tee -a test-logs/build.log
+    nim c {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_full_filesystem_r {{src-paths}} -d:release \
+        -o:test-logs/test_shm_lease_full_filesystem \
+        tests/test_shm_lease_full_filesystem.nim 2>&1 | tee -a test-logs/build.log
 
 # Test: the whole suite. Deterministic — no flaky stress in `test`.
 test: test-unit test-integration test-waitword test-wait-integration \
       test-fence-shape test-obsring test-obs-integration test-arbiter \
       test-arbiter-integration test-starvation test-hooks test-reclaim \
-      test-kill-injection test-epoch-horizon test-anchor
+      test-kill-injection test-epoch-horizon test-anchor test-full-filesystem
 
 # Unit: packed-budget arithmetic, fixed-claim-order enforcement, boot+pid+start-time
 # anchoring, over-release refusal, and the NEGATIVE controls proving the overcommit
@@ -116,6 +119,19 @@ test-anchor:
     mkdir -p test-logs
     nim c -r {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_anchor_d {{src-paths}} \
         tests/test_shm_lease_anchor.nim 2>&1 | tee test-logs/test-anchor.log
+
+# Every segment creator on a FULL file system reports the segment unavailable
+# instead of dying of SIGBUS on its first store through the mapping. Real
+# processes on a real 256 KiB tmpfs that a filler has taken every block of, in
+# a mount namespace of the test's own (`unshare --user --map-root-user
+# --mount`); the same tmpfs with room is the control. Linux only, skipped
+# elsewhere; a host without unprivileged namespaces FAILS rather than skipping.
+test-full-filesystem:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p test-logs
+    nim c -r {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_full_filesystem_d {{src-paths}} \
+        tests/test_shm_lease_full_filesystem.nim 2>&1 | tee test-logs/test-full-filesystem.log
 
 # Integration: THE M2 GATE. N real processes claim/release multi-dimensional
 # reservations against one shared packed budget, each mapping the segment at a
@@ -415,6 +431,7 @@ lint-nim:
         tests/test_shm_lease_kill_injection.nim 2>&1 | tee -a test-logs/lint-nim.log
     nim check {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_epoch_horizon_check {{src-paths}} -d:shmLeaseScheduleHooks \
         tests/test_shm_lease_epoch_horizon.nim 2>&1 | tee -a test-logs/lint-nim.log
+    nim check {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_full_filesystem_check {{src-paths}} tests/test_shm_lease_full_filesystem.nim 2>&1 | tee -a test-logs/lint-nim.log
     nim check {{nim-flags}} --nimcache:{{nimcache}}/tests/fence_shape_driver_check {{src-paths}} tests/fence_shape_driver.nim 2>&1 | tee -a test-logs/lint-nim.log
     nim check {{nim-flags}} --nimcache:{{nimcache}}/benchmarks/bench_wait_check {{src-paths}} benchmarks/bench_wait.nim 2>&1 | tee -a test-logs/lint-nim.log
     nim check {{nim-flags}} --nimcache:{{nimcache}}/benchmarks/bench_obsring_check {{src-paths}} benchmarks/bench_obsring.nim 2>&1 | tee -a test-logs/lint-nim.log
