@@ -1013,6 +1013,19 @@ when arbiterSupported:
 
   # --- the requester side ----------------------------------------------------
 
+  when defined(shmLeaseScheduleHooks):
+    type SlotClaimHook* = proc (slot: int) {.gcsafe, raises: [].}
+    var slotClaimHook {.threadvar.}: SlotClaimHook
+
+    proc setSlotClaimHook*(h: SlotClaimHook) =
+      ## TEST SEAM, compiled only with `-d:shmLeaseScheduleHooks`: `h` runs in
+      ## `registerSlot` right after the CAS that claims the slot, before
+      ## anything else registration does. It is deliberately not a
+      ## `SchedulePoint`: the kill-injection gate loops over that enumeration
+      ## with a victim that is already registered, so it could never reach
+      ## this point. A test uses it to stop a registrant just after its claim.
+      slotClaimHook = h
+
   proc registerSlot*(c: var ArbiterClient; slot: int): bool =
     ## Claim a request slot for this process and write its ANCHOR — boot id, pid,
     ## and process START TIME. The anchor is what the steal detector consults when
@@ -1025,6 +1038,8 @@ when arbiterSupported:
     if stateOf(cur) != rqFree: return false
     let want = stateWord(rqIdle, 0, valueAt(c.view, slot))
     if not casU64(c.view.base, off + RqOffState, cur, want): return false
+    when defined(shmLeaseScheduleHooks):
+      if slotClaimHook != nil: slotClaimHook(slot)
     let pid = getpid()
     storeU64Relaxed(c.view.base, off + RqOffOwnerPid, uint64(pid))
     storeU64Release(c.view.base, off + RqOffOwnerStart, processStartTime(int(pid)))

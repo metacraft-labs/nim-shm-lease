@@ -80,6 +80,9 @@ build:
     nim c {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_kill_injection_d {{src-paths}} -d:shmLeaseScheduleHooks \
         -o:test-logs/test_shm_lease_kill_injection \
         tests/test_shm_lease_kill_injection.nim 2>&1 | tee -a test-logs/build.log
+    nim c {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_registration_suspend_d {{src-paths}} -d:shmLeaseScheduleHooks \
+        -o:test-logs/test_shm_lease_registration_suspend \
+        tests/test_shm_lease_registration_suspend.nim 2>&1 | tee -a test-logs/build.log
     nim c {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_epoch_horizon_d {{src-paths}} -d:shmLeaseScheduleHooks \
         -o:test-logs/test_shm_lease_epoch_horizon \
         tests/test_shm_lease_epoch_horizon.nim 2>&1 | tee -a test-logs/build.log
@@ -91,7 +94,7 @@ build:
 test: test-unit test-integration test-waitword test-wait-integration \
       test-fence-shape test-obsring test-obs-integration test-arbiter \
       test-arbiter-integration test-starvation test-hooks test-reclaim \
-      test-kill-injection test-epoch-horizon test-anchor test-full-filesystem
+      test-registration-suspend test-kill-injection test-epoch-horizon test-anchor test-full-filesystem
 
 # Unit: packed-budget arithmetic, fixed-claim-order enforcement, boot+pid+start-time
 # anchoring, over-release refusal, and the NEGATIVE controls proving the overcommit
@@ -332,6 +335,19 @@ test-reclaim:
     mkdir -p test-logs
     nim c -r {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_reclaim_d {{src-paths}} \
         tests/test_shm_lease_reclaim.nim 2>&1 | tee test-logs/test-reclaim.log
+
+# A registrant STOPPED just after its slot claim (real SIGSTOP at the
+# `setSlotClaimHook` seam) for longer than the reclaim grace: today the reaper
+# frees its slot and a second client takes it, which the case pins as a strict
+# EXPECTED FAILURE (`tests/expected_failure.nim`: green while the defect stands,
+# red with UNEXPECTED PASS once it is fixed). The killed registrant is the
+# control. `-d:shmLeaseScheduleHooks` because the seam exists only there.
+test-registration-suspend:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p test-logs
+    nim c -r {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_registration_suspend_d {{src-paths}} -d:shmLeaseScheduleHooks \
+        tests/test_shm_lease_registration_suspend.nim 2>&1 | tee test-logs/test-registration-suspend.log
 
 # THE M7 GATE: SIGKILL at EVERY schedule hook, including mid-combine while holding
 # the arbiter role. Loops over `SchedulePoint` itself — so a seam added later is
