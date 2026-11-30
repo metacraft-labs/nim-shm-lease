@@ -1141,10 +1141,13 @@ violates `NoTornRead` at depth 19 with the seqlock's ABA:
 
 The accepted snapshot is `<<2, 1>>`, which belongs to no round.
 
-**What this does and does not license concluding.** At 32 or 64 bits the wrap is
-not reachable in any real deployment, and this finding is then a statement about
-the *argument* rather than about the code. It becomes reachable the moment the
-counter is **narrowed** — and the table's own specification invites exactly that:
+**What this does and does not license concluding.** At 64 bits the wrap is not
+reachable in any real deployment, and this finding is then a statement about the
+*argument* rather than about the code. At 32 bits it is reachable: a counter
+bumped twice per update returns to a value it has left after 2^31 updates, about
+36 minutes at 10^6 updates per second, and a reader stopped or descheduled for
+that long (`SIGSTOP`, a suspended host) can accept a torn snapshot. It becomes
+reachable sooner the moment the counter is **narrowed** further — and the table's own specification invites exactly that:
 *"fixed-size entries in a bounded open-addressed table, keyed by a hash of the
 opaque stats key"*. A fixed-size entry is where a 64-bit counter gets packed
 down to 16 bits beside a key hash and a generation, and the person doing the
