@@ -504,12 +504,22 @@ of csGranted: discard        # ... run the action ...
 of csRefused: discard        # run something else instead (SM-8)
 else: discard                # unavailable / invalid — degrade
 
-discard c.release(r)         # exact inverse; over-release is REFUSED, not silent
+discard c.release(r)         # exact inverse, once: the handle is consumed
 
 # Observability + the invariant.
 echo c.remainingVec(MachineBudgetIndex), " of ", c.capacityVec(MachineBudgetIndex)
 doAssert c.noOvercommitAnywhere()
 ```
+
+**A reservation is released exactly once.** A `Reservation` is the only handle to
+the capacity it names, and it cannot be copied (`=copy` is a compile error), so no
+second handle to the same capacity can exist; `release` consumes it, and a release
+of a consumed handle is refused and changes nothing. This is what keeps a double
+release from crediting a budget word twice while other holders still have capacity
+out — a state `noOvercommit` cannot see, because the word stays at or below its
+capacity. `releaseVec` gives back a vector with no handle: it is the reclaimer's
+path for capacity whose holder is gone, and its caller owns the guarantee that no
+live handle still names that capacity.
 
 Blocking (M3) lives in its own segment of per-waiter slots — a shared wait word
 would reintroduce the thundering herd by construction:
@@ -665,7 +675,7 @@ base**, and asserts:
 
 1. **No overcommit ever observed** — N+1 independent observers sample every budget
    word and assert `remaining[d] <= capacity[d]`, which catches an under-flowing
-   claim and an over-release alike. Three anti-vacuity assertions (refusals
+   claim and an over-release that lifts a word past its capacity. Three anti-vacuity assertions (refusals
    non-zero, CAS retries non-zero, minimum observed CPU remaining ≤ 1) rule out "no
    overcommit because nothing was ever tight", and a **negative control** re-runs
    the same harness with the fit test removed and requires the checker to fire.
