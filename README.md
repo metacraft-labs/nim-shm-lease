@@ -216,7 +216,10 @@ The rules it enforces, each measured rather than asserted:
   advisory record inverts the priority the component exists to enforce.
 - **Publishing adds no round trip.** No reply, no acknowledgement, no handle.
 - **Drops are counted and SURFACED.** `windowCompleteness` turns the counter into a
-  verdict, so a truncated window can never be recorded as complete.
+  verdict, so a truncated window can never be recorded as complete. It speaks for
+  what reached the ring: a record refused as `oprOversize` (longer than
+  `maxRecordLen`, a caller fault) leaves the ring unchanged and is not counted
+  there, so the publisher that got that result marks its own capture incomplete.
 - **The consumer never polls.** `awaitRecord` parks on the wait word; a quiet ring
   costs zero wakeups.
 - **Producers signal only on the empty-to-non-empty transition** — and exactly ONE
@@ -553,13 +556,14 @@ while running:
 # CLIENT: one append, no reply, no way to fail the execution being observed.
 var client = attachObsRing("/tmp/runquota.obs")
 let before = client.droppedCount()
+var refused = false
 case client.publish(record)          # never blocks, never fsyncs
 of oprPublished: discard
-of oprDropped:   discard             # counted, and surfaced below
-of oprOversize, oprUnavailable: discard
+of oprDropped:   discard             # counted in the ring, and surfaced below
+of oprOversize, oprUnavailable: refused = true   # never reached the ring: not counted there
 
 # ...and the window can never be presented as complete if it lost anything.
-if client.windowCompleteness(before) == ccTruncated:
+if refused or client.windowCompleteness(before) == ccTruncated:
   markCaptureIncomplete()
 
 # --- M5: the flat-combining arbiter -------------------------------------------
