@@ -94,7 +94,8 @@ build:
 test: test-unit test-integration test-waitword test-wait-integration \
       test-fence-shape test-obsring test-obs-integration test-arbiter \
       test-arbiter-integration test-starvation test-hooks test-reclaim \
-      test-registration-suspend test-kill-injection test-epoch-horizon test-anchor test-full-filesystem
+      test-registration-suspend test-kill-injection test-epoch-horizon test-anchor test-full-filesystem \
+      test-release-once
 
 # Unit: packed-budget arithmetic, fixed-claim-order enforcement, boot+pid+start-time
 # anchoring, over-release refusal, and the NEGATIVE controls proving the overcommit
@@ -348,6 +349,17 @@ test-registration-suspend:
     mkdir -p test-logs
     nim c -r {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_registration_suspend_d {{src-paths}} -d:shmLeaseScheduleHooks \
         tests/test_shm_lease_registration_suspend.nim 2>&1 | tee test-logs/test-registration-suspend.log
+
+# A reservation gives its capacity back once, whatever aliases its handle: a
+# copy of a released `Reservation` released again must not credit the budget a
+# second time while another holder still holds capacity. A strict EXPECTED
+# FAILURE (`tests/expected_failure.nim`); the same-handle release is the control.
+test-release-once:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p test-logs
+    nim c -r {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_release_once_d {{src-paths}} \
+        tests/test_shm_lease_release_once.nim 2>&1 | tee test-logs/test-release-once.log
 
 # THE M7 GATE: SIGKILL at EVERY schedule hook, including mid-combine while holding
 # the arbiter role. Loops over `SchedulePoint` itself — so a seam added later is
