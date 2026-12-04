@@ -83,6 +83,9 @@ build:
     nim c {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_registration_suspend_d {{src-paths}} -d:shmLeaseScheduleHooks \
         -o:test-logs/test_shm_lease_registration_suspend \
         tests/test_shm_lease_registration_suspend.nim 2>&1 | tee -a test-logs/build.log
+    nim c {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_concurrent_reapers_d {{src-paths}} -d:shmLeaseScheduleHooks \
+        -o:test-logs/test_shm_lease_concurrent_reapers \
+        tests/test_shm_lease_concurrent_reapers.nim 2>&1 | tee -a test-logs/build.log
     nim c {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_epoch_horizon_d {{src-paths}} -d:shmLeaseScheduleHooks \
         -o:test-logs/test_shm_lease_epoch_horizon \
         tests/test_shm_lease_epoch_horizon.nim 2>&1 | tee -a test-logs/build.log
@@ -94,7 +97,7 @@ build:
 test: test-unit test-integration test-waitword test-wait-integration \
       test-fence-shape test-obsring test-obs-integration test-arbiter \
       test-arbiter-integration test-starvation test-hooks test-reclaim \
-      test-registration-suspend test-kill-injection test-epoch-horizon test-anchor test-full-filesystem \
+      test-registration-suspend test-concurrent-reapers test-kill-injection test-epoch-horizon test-anchor test-full-filesystem \
       test-release-once
 
 # Unit: packed-budget arithmetic, fixed-claim-order enforcement, boot+pid+start-time
@@ -350,6 +353,21 @@ test-registration-suspend:
     nim c -r {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_registration_suspend_d {{src-paths}} -d:shmLeaseScheduleHooks \
         tests/test_shm_lease_registration_suspend.nim 2>&1 | tee test-logs/test-registration-suspend.log
 
+# Two reapers never run a pass at once: a pass runs only under the segment's
+# reaper lock (`flock` on the segment file, opened per pass) and SKIPS when it
+# cannot take it. The issue's schedule -- reaper B paused inside its pass while
+# reaper A runs one and a live client registers -- must leave the client's
+# registration intact; the same schedule with `rmNoReaperLock` must wipe it (the
+# negative control). Also: a paused reaper in another process excludes, a
+# SIGKILLed one gives the lock up, and a replaced segment path skips.
+# `-d:shmLeaseScheduleHooks` because B is paused at a schedule hook.
+test-concurrent-reapers:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p test-logs
+    nim c -r {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_concurrent_reapers_d {{src-paths}} -d:shmLeaseScheduleHooks \
+        tests/test_shm_lease_concurrent_reapers.nim 2>&1 | tee test-logs/test-concurrent-reapers.log
+
 # A reservation gives its capacity back once, whatever aliases its handle: a
 # copy of a released `Reservation` released again must not credit the budget a
 # second time while another holder still holds capacity. A strict EXPECTED
@@ -457,6 +475,8 @@ lint-nim:
     nim check {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_reclaim_check {{src-paths}} tests/test_shm_lease_reclaim.nim 2>&1 | tee -a test-logs/lint-nim.log
     nim check {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_kill_injection_check {{src-paths}} -d:shmLeaseScheduleHooks \
         tests/test_shm_lease_kill_injection.nim 2>&1 | tee -a test-logs/lint-nim.log
+    nim check {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_concurrent_reapers_check {{src-paths}} -d:shmLeaseScheduleHooks \
+        tests/test_shm_lease_concurrent_reapers.nim 2>&1 | tee -a test-logs/lint-nim.log
     nim check {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_epoch_horizon_check {{src-paths}} -d:shmLeaseScheduleHooks \
         tests/test_shm_lease_epoch_horizon.nim 2>&1 | tee -a test-logs/lint-nim.log
     nim check {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_full_filesystem_check {{src-paths}} tests/test_shm_lease_full_filesystem.nim 2>&1 | tee -a test-logs/lint-nim.log

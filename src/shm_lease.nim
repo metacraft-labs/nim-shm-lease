@@ -805,6 +805,16 @@ when shmLeaseSupported:
     result.capacity = unpackVec(loadU64Relaxed(l.base,
       l.budgetOff(budgetIndex) + BrOffCapacity))
     result.boot = l.boot
+    # The reaper lock's file (M7, `shm_lease/reclaim`): the path, plus the
+    # identity of the file actually MAPPED, read from the descriptor it was
+    # mapped through rather than from the path, which may since name another
+    # file. If that read fails the path is left empty, and a reaper bound to
+    # this view skips its passes instead of running them without the lock.
+    var st: Stat
+    if l.fd >= 0 and fstat(l.fd, st) == 0:
+      result.segPath = l.path
+      result.segDev = uint64(st.st_dev)
+      result.segIno = uint64(st.st_ino)
     result.available = true
 
   proc arbiterClient*(l: ShmLease; slot: int;

@@ -95,6 +95,38 @@
 ## WHAT A PASS DOES, AND WHY DYING INSIDE ONE COSTS NOTHING
 ## ===========================================================================
 ##
+## **PASSES ARE MUTUALLY EXCLUSIVE.** Design authority:
+## `reprobuild-pm/spec/RunQuota-Shared-Memory-Structures.md` §"What a pass does,
+## and why dying inside one costs nothing", first two paragraphs. A pass runs only
+## while it holds the segment's REAPER LOCK: `flock(LOCK_EX | LOCK_NB)` on the
+## segment file. A pass that cannot take it SKIPS — it stores nothing, not even
+## its grace observations, and says why in `ReclaimReport.skip`.
+##
+## Why a lock at all: steps 3 and 4 below are plain stores, not CASes. Without
+## exclusion two reapers can both qualify one abandoned slot; reaper A frees it, a
+## live client registers and publishes there, and reaper B — paused after it
+## qualified the slot — resumes and clears the new owner's anchor and request and
+## stores `rqFree` under it. With the lock, the reaper that frees a slot is that
+## slot's only writer until the slot is free, and `registerSlot` takes only a free
+## slot, so nothing can be registered in a slot a pass is still clearing.
+##
+## Why `flock`, and why this exact shape of it:
+##
+##   * the OS releases it when its holder dies, so a reaper killed mid-pass gives
+##     the lock up (and the next pass finishes its half-state, below), while a
+##     reaper that is merely PAUSED keeps it — which is the case a timeout-based
+##     lock would get wrong;
+##   * it is taken on a descriptor opened for THIS pass and closed when the pass
+##     ends, never on the descriptor the segment is mapped through. `flock`
+##     belongs to the open file description, so two reapers in ONE process exclude
+##     each other only when each holds its own open. POSIX record locks (`fcntl`)
+##     are per process and are dropped by any close of any descriptor on the
+##     file, so they do not qualify;
+##   * before acting, the pass checks that the file it opened by name is the file
+##     it has mapped (`st_dev`/`st_ino` against `ArbiterView.segDev`/`segIno`). A
+##     segment path that was replaced would otherwise hand out a lock on a
+##     different file, and two reapers could each hold one.
+##
 ## Per reclaimed slot, in this order — every step one word, and every prefix a
 ## consistent state:
 ##
@@ -165,8 +197,26 @@ type
                        ## slot caught between `registerSlot`'s state CAS and its
                        ## anchor stores is then reclaimed out from under a live
                        ## registrant.
+    rmNoReaperLock     ## run the pass WITHOUT the segment's reaper lock. Two
+                       ## reapers can then both qualify one abandoned slot, and
+                       ## the one paused inside its pass clears the slot after
+                       ## the other freed it and a live client registered there
+                       ## — wiping that client's anchor and request.
 
   ReclaimMutations* = set[ReclaimMutation]
+
+  ReclaimSkip* = enum
+    ## Whether a pass ran, and if not, why. A skipped pass stored NOTHING to the
+    ## segment and left this reaper's grace observations as they were.
+    rsRan               ## the pass held the reaper lock and ran
+    rsLockBusy          ## another reaper holds the lock: it is running a pass,
+                        ## or is paused inside one
+    rsNoSegmentFile     ## the view is unavailable or names no segment file,
+                        ## or opening it failed (the path was removed, or no
+                        ## permission). The portable no-op arm always says this
+    rsSegmentReplaced   ## the path now names a different file than the one
+                        ## mapped, so a lock on it would exclude nobody
+    rsLockFailed        ## `fstat` or `flock` failed for another reason
 
   SlotAction* = enum
     ## What a pass did about one slot, per slot, so a caller can log WHY rather
@@ -182,7 +232,8 @@ type
                     ## somebody else acted. Retried by the next pass.
 
   ReclaimStats* = object
-    passes*: uint64
+    passes*: uint64            ## passes that took the reaper lock and ran
+    passesSkipped*: uint64     ## passes that did not run (`ReclaimReport.skip`)
     slotsReclaimed*: uint64
     grantsReclaimed*: uint64   ## of those, the ones that were holding capacity
     liveSkipped*: uint64       ## THE SAFETY COUNTER: slots a pass looked at and
@@ -197,6 +248,8 @@ type
     ## The outcome of ONE pass. Fixed-size arrays: a pass allocates nothing, for
     ## the same reason a combine round does not — a reaper that allocates under
     ## memory pressure is a reaper that fails when it is needed.
+    skip*: ReclaimSkip         ## `rsRan`, or why the pass did not run. A skipped
+                               ## pass reports nothing else but `epoch`
     scanned*: int              ## occupied slots examined
     reclaimed*: int
     live*: int
@@ -234,7 +287,7 @@ const
 
 when arbiterSupported:
   import ./hooks
-  import std/[monotimes]
+  import std/[monotimes, posix]
 
   type ShmBase = ptr UncheckedArray[byte]
 
@@ -255,6 +308,47 @@ when arbiterSupported:
       false, ATOMIC_ACQ_REL, ATOMIC_ACQUIRE)
 
   proc nowNs(): int64 {.inline.} = getMonoTime().ticks
+
+  # `flock(2)` is in neither `std/posix` nor its constant tables. The header is
+  # `<sys/file.h>` on both Linux and macOS.
+  # https://man7.org/linux/man-pages/man2/flock.2.html
+  proc c_flock(fd: cint; operation: cint): cint {.importc: "flock",
+    header: "<sys/file.h>".}
+  var LOCK_EX {.importc: "LOCK_EX", header: "<sys/file.h>".}: cint
+  var LOCK_NB {.importc: "LOCK_NB", header: "<sys/file.h>".}: cint
+
+  proc takeReaperLock(v: ArbiterView; fd: var cint): ReclaimSkip =
+    ## Open the segment file afresh, prove it is the file this view maps, and
+    ## take an exclusive NON-BLOCKING `flock` on that new open. On `rsRan` the
+    ## caller owns `fd` and closing it is what releases the lock; on any other
+    ## result `fd` is -1 and nothing is held. Allocation-free: `segPath` is
+    ## already NUL-terminated, so `cstring` borrows it.
+    ##
+    ## The open is per call on purpose. `flock` belongs to the open file
+    ## description, so a lock taken on a descriptor two reapers share — the one
+    ## the segment is mapped through, say — would exclude neither from the other.
+    fd = -1
+    if v.segPath.len == 0: return rsNoSegmentFile
+    var f: cint
+    while true:
+      f = open(v.segPath.cstring, O_RDONLY or O_CLOEXEC)
+      if f >= 0 or errno != EINTR: break
+    if f < 0: return rsNoSegmentFile
+    var st: Stat
+    if fstat(f, st) != 0:
+      discard close(f)
+      return rsLockFailed
+    if uint64(st.st_dev) != v.segDev or uint64(st.st_ino) != v.segIno:
+      discard close(f)
+      return rsSegmentReplaced
+    while true:
+      if c_flock(f, LOCK_EX or LOCK_NB) == 0:
+        fd = f
+        return rsRan
+      let e = errno
+      if e == EINTR: continue
+      discard close(f)
+      return (if e == EWOULDBLOCK or e == EAGAIN: rsLockBusy else: rsLockFailed)
 
   proc reclaimEpoch*(v: ArbiterView): uint64 {.inline.} =
     ## The monotone count of slots this segment has had reclaimed, in
@@ -317,10 +411,36 @@ when arbiterSupported:
     ## Returns what it did and, per slot, WHY — `anchorVerdict` reports which
     ## check fired rather than collapsing to a boolean precisely so this can be
     ## logged.
+    ##
+    ## The pass runs only under the segment's REAPER LOCK (module doc, "PASSES ARE
+    ## MUTUALLY EXCLUSIVE"). When it cannot take it, it returns at once with
+    ## `skip` saying why, having stored nothing to the segment and left this
+    ## reaper's grace timers untouched, so the next pass that runs judges the
+    ## slots exactly as it would have without the skipped one. The caller decides
+    ## whether to try again later; a pass never waits for the lock.
     result = ReclaimReport()
-    if not rc.view.available: return
+    if not rc.view.available:
+      # No segment, so no file to lock and nothing to reclaim. Report it as a
+      # skip: `rsRan`, the zero value, would tell a caller a pass ran.
+      result.skip = rsNoSegmentFile
+      inc rc.stats.passesSkipped
+      return
+    # `cursor`: borrow the view rather than copy it — it carries `segPath`, and
+    # copying a string would allocate in a pass that must not.
+    let v {.cursor.} = rc.view
+    var lockFd: cint = -1
+    if rmNoReaperLock notin rc.mutations:
+      let taken = takeReaperLock(v, lockFd)
+      if taken != rsRan:
+        result.skip = taken
+        result.epoch = v.reclaimEpoch()
+        inc rc.stats.passesSkipped
+        return
+    # Closing the pass's own descriptor is what releases the lock, on every way
+    # out of the pass. A holder that dies instead has it released by the OS.
+    defer:
+      if lockFd >= 0: discard close(lockFd)
     inc rc.stats.passes
-    let v = rc.view
     let now = nowNs()
     let cseq = v.combineSeq()
     var freedAny = false
@@ -445,9 +565,17 @@ when arbiterSupported:
     ## `saUncommitted` are the two outcomes a single pass can leave behind, and
     ## both are resolved by looking again — this is the loop that does it, with a
     ## bound so a caller can never spin on a board that keeps changing.
+    ##
+    ## A SKIPPED pass ends the loop and its reason is the result's `skip`:
+    ## another reaper holds the lock and is doing this work, or the segment file
+    ## cannot be locked, and looking again at once would change neither.
     result = ReclaimReport()
     for _ in 0 ..< maxPasses:
       let r = rc.reclaimPass()
+      if r.skip != rsRan:
+        result.skip = r.skip
+        result.epoch = r.epoch
+        break
       result.scanned = r.scanned
       result.live = r.live
       result.grace = r.grace
@@ -476,6 +604,7 @@ else:
       mutations: ReclaimMutations = {}): Reclaimer =
     Reclaimer(view: v, graceNs: graceNs, mutations: mutations)
   proc slotVerdict*(rc: var Reclaimer; slot: int): AnchorVerdict = avNoOwner
-  proc reclaimPass*(rc: var Reclaimer): ReclaimReport = ReclaimReport()
+  proc reclaimPass*(rc: var Reclaimer): ReclaimReport =
+    ReclaimReport(skip: rsNoSegmentFile)
   proc reclaimUntilQuiet*(rc: var Reclaimer; maxPasses: int = 8): ReclaimReport =
-    ReclaimReport()
+    ReclaimReport(skip: rsNoSegmentFile)

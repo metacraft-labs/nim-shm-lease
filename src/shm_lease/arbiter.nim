@@ -630,6 +630,18 @@ type
     slotCount*: int
     capacity*: ResourceVec ## immutable after publish; read once at bind time
     boot*: uint64
+    segPath*: string       ## **M7**: the segment file's path, which the
+                           ## reclaimer opens afresh for every pass to take the
+                           ## segment's REAPER LOCK on (`reclaim.nim`). Empty
+                           ## means the view has no file to lock, and a reaper
+                           ## bound to it skips every pass rather than run one
+                           ## unexcluded. Never read by a combine round.
+    segDev*: uint64        ## the MAPPED file's identity (`st_dev`, `st_ino` of
+    segIno*: uint64        ## the descriptor the segment was mapped through),
+                           ## captured at bind time. A reaper locks only a file
+                           ## it has proven to be this one: a path that was
+                           ## replaced would hand it a lock on a different file,
+                           ## which excludes nobody.
 
   ArbiterClient* = object
     ## One client's handle: its view, its slot, and the LOCAL state the steal
@@ -1544,7 +1556,10 @@ when arbiterSupported:
     # value would name slot 0, which is a real slot.
     r = CombineRound(status: cbUnavailable, reserveSlot: -1)
     if not c.view.available: return cbUnavailable
-    let v = c.view
+    # `cursor`: a borrowed view, not a copy. The view carries the segment path
+    # (`segPath`, for the reaper lock), and copying a string would allocate in
+    # a round that must not.
+    let v {.cursor.} = c.view
 
     # 1. SEQUENCE REPAIR, BEFORE ACQUISITION. A steal overwrites the role word and
     #    with it the only evidence that the previous round committed, so this must

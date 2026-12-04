@@ -369,6 +369,19 @@ epoch" — is now a monotone change counter of reclaimed slots, so "has anything
 reclaimed since I last looked" is decidable by a reader that never saw the pass. No
 offset moved, no field changed size, and the format version did not move.
 
+**Two reapers never run a pass at once.** A pass clears a slot with plain stores, so
+without exclusion a reaper paused after qualifying a slot could resume and clear it
+after another reaper had freed it and a live client had registered there. A pass
+therefore runs only under the segment's _reaper lock_: `flock(LOCK_EX | LOCK_NB)` on
+a descriptor the pass opens on the segment file and closes when it ends. The OS
+releases it when its holder dies, a paused holder keeps it, and two reapers in one
+process exclude each other because each holds its own open (`fcntl` record locks are
+per process and would not). The pass first checks that the file it opened is the
+file it has mapped (device and inode). A pass that cannot take the lock, cannot open
+the file, or finds a different file **skips**: it stores nothing, records no grace
+observation, and says why in `ReclaimReport.skip`. `rmNoReaperLock` is the negative
+control, and `tests/test_shm_lease_concurrent_reapers.nim` drives the interleaving.
+
 **Reclamation deliberately does not write the role word.** A dead role holder is
 recovered by the steal detector, which is modelled, epoch-fenced and already proven
 by M5. A second writer of the role word outside the acquire/commit CAS discipline is
@@ -599,6 +612,8 @@ doAssert c.releaseGrant()              # one CAS; the next round redistributes i
 # OCCUPIED slot; live holders are counted and left alone.
 var reaper = newReclaimer(lease.arbiterView())
 let rep = reaper.reclaimPass()
+if rep.skip != rsRan:
+  echo "pass skipped: ", rep.skip   # rsLockBusy: another reaper is running one
 echo rep.reclaimed, " slots reclaimed, ", rep.freed, " capacity returned"
 for i in 0 ..< view.slotCount:
   if rep.action[i] == saReclaimed:
