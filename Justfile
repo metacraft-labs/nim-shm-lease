@@ -98,7 +98,7 @@ test: test-unit test-integration test-waitword test-wait-integration \
       test-fence-shape test-obsring test-obs-integration test-arbiter \
       test-arbiter-integration test-starvation test-hooks test-reclaim \
       test-registration-suspend test-concurrent-reapers test-kill-injection test-epoch-horizon test-anchor test-full-filesystem \
-      test-release-once
+      test-release-once test-obs-bounded-park
 
 # Unit: packed-budget arithmetic, fixed-claim-order enforcement, boot+pid+start-time
 # anchoring, over-release refusal, and the NEGATIVE controls proving the overcommit
@@ -378,6 +378,18 @@ test-release-once:
     mkdir -p test-logs
     nim c -r {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_release_once_d {{src-paths}} \
         tests/test_shm_lease_release_once.nim 2>&1 | tee test-logs/test-release-once.log
+
+# A consumer parked through `awaitRecord` with its default timeout recovers a
+# record whose signaller claimed the idle token and died before signalling: the
+# park is bounded and its expiry re-tests the ring. A strict EXPECTED FAILURE
+# (`tests/expected_failure.nim`) while the default park is unbounded; the live
+# signaller is the control.
+test-obs-bounded-park:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p test-logs
+    nim c -r {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_obs_bounded_park_d {{src-paths}} \
+        tests/test_shm_lease_obs_bounded_park.nim 2>&1 | tee test-logs/test-obs-bounded-park.log
 
 # THE M7 GATE: SIGKILL at EVERY schedule hook, including mid-combine while holding
 # the arbiter role. Loops over `SchedulePoint` itself — so a seam added later is
