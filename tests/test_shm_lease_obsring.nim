@@ -127,7 +127,7 @@ else:
     # them together would make the signalling check contend with the reservation it
     # is supposed to be free of.
     check ObsRingOff - ObsWaitOff >= 64
-    check ObsSegFormatVersion == 1'u32
+    check ObsSegFormatVersion == 2'u32   # 2: the consumer-pid word is a claim word
 
   test "the segment is sized by the HOST page size, never by a constant 4096":
     # M2 hard-coded 4096 and paid for it; pages are 16 KiB on Apple Silicon. This
@@ -310,7 +310,7 @@ else:
     var r = createObsRing(path, Cap, RecLen)
     check r.available
     check r.consumerVerdict() == avNoOwner
-    r.registerConsumer()
+    check r.registerConsumer() == orrRegistered
     check r.consumerVerdict() == avLive
     check r.consumerAttached()
     # Same pid, same boot, process demonstrably alive — and yet a DIFFERENT process,

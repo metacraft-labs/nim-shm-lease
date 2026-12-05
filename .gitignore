@@ -26,6 +26,8 @@ tests/test_shm_lease_registration_suspend
 tests/test_shm_lease_concurrent_reapers
 tests/test_shm_lease_anchor
 tests/test_shm_lease_release_once
+tests/test_shm_lease_obs_bounded_park
+tests/test_shm_lease_obs_single_consumer
 tests/test_shm_lease_epoch_horizon
 tests/test_shm_lease_full_filesystem
 tests/test_nimcache_is_worktree_local

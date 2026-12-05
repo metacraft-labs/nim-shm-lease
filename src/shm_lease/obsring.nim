@@ -167,9 +167,12 @@ const
       "none — portable no-op arm"
 
   ObsSegMagic* = 0x534C_4F42_5352_01'u64   ## "SLOBSR" — a shm_lease observation ring
-  ObsSegFormatVersion* = 1'u32
+  ObsSegFormatVersion* = 2'u32
     ## Bumped on ANY change to the layout below. Per-segment, and deliberately
-    ## independent of the lease and wait segments' versions.
+    ## independent of the lease and wait segments' versions. Version 2: the
+    ## consumer-pid word is CLAIMED by CAS, carries the consumer's start-time bits
+    ## beside its pid, and may hold the transient claim marker
+    ## (`ObsConsumerClaiming`); a version-1 reader would take either for a pid.
 
   # --- header (128 bytes) ----------------------------------------------------
   ObsOffMagic* = 0              ## u64, written LAST with release ordering
@@ -184,12 +187,26 @@ const
   ObsOffRingOff* = 64           ## u64 — byte offset of the embedded ring header
   ObsOffSegmentSize* = 72       ## u64
   ObsOffSignals* = 80           ## u64 — empty-to-non-empty signals issued
-  ObsOffConsumerPid* = 88       ## u64 — 0 when no daemon has attached
+  ObsOffConsumerPid* = 88       ## u64 — 0 when no daemon has attached; the
+                                ## claim word: pid in bits 0..31, start-time
+                                ## bits in 32..62 (see `registerConsumer`)
   ObsOffConsumerBoot* = 96      ## u64
   ObsOffConsumerStart* = 104    ## u64
   ObsOffReserved1* = 112        ## u64 — reserved
   ObsOffReserved2* = 120        ## u64 — reserved
   ObsHeaderSize* = 128
+
+  ObsConsumerClaiming* = 1'u64 shl 63
+    ## Set in the consumer-pid word while a registration is between winning the
+    ## claim and publishing its boot id and start time. The rest of the word is,
+    ## as in a published anchor, the claimant's pid (low 32 bits) and the low 31
+    ## bits of its start time (bits 32..62), so a half-written anchor is judged by
+    ## the claimant's OWN identity and is never mistaken for the previous, dead
+    ## consumer's.
+  ObsConsumerPidMask* = 0xFFFF_FFFF'u64
+    ## The pid field of the consumer-pid word.
+  ObsConsumerStartMask* = 0x7FFF_FFFF'u64
+    ## The start-time bits the consumer-pid word carries (shifted left by 32).
 
   ObsWaitOff* = 128
     ## The consumer's wait word (`u32 value` + `u32 waiters`, M3's layout), on its
@@ -232,6 +249,16 @@ type
     odrEmpty        ## nothing to drain, or the head slot is not yet published
     odrGot          ## a record was copied into the caller's buffer
     odrOverflowBuf  ## the caller's buffer is smaller than the stored record
+
+  ObsRegisterResult* = enum
+    ## What one `registerConsumer` did. The drain is MPSC, so registration is a
+    ## CLAIM: it never overwrites a live consumer's anchor.
+    orrRegistered   ## the anchor now names this process: it was empty, or it
+                    ## named a consumer shown dead and this process took over
+    orrAlreadyConsumer ## the anchor already named this process; nothing changed
+    orrRefusedLive  ## the anchor names ANOTHER live consumer (or one mid-claim);
+                    ## nothing changed, and this process must not drain
+    orrUnavailable  ## no segment attached (portable arm, or attach failed)
 
   ObsWaitResult* = enum
     owrReady        ## the ring is non-empty — drain it
@@ -746,34 +773,127 @@ when obsRingSupported:
 
   # --- consumer identity (standalone-mode support) ---------------------------
 
-  proc registerConsumer*(r: ObsRing) =
-    ## Publish this process as the draining daemon, with the campaign's full anchor
+  # One consumer at a time (`RunQuota-Shared-Memory-Structures.md` §"The
+  # Observation Ring", "One consumer at a time, enforced at registration").
+  #
+  # The consumer-pid word is the CLAIM WORD. A registration reads the anchor,
+  # refuses while it names a live consumer, and otherwise CASes the word from the
+  # value it judged to the claim marker; only then does it write its boot id and
+  # start time and release-store its identity word (pid plus start-time bits,
+  # marker bit clear). The CAS is what makes the claim
+  # atomic among claimants: of any number that judged the same anchor, exactly
+  # one wins, and every loser re-reads and finds the winner. The marker is what
+  # keeps a half-written anchor from being judged by the previous consumer's
+  # boot id and start time: it carries the claimant's own pid and start-time
+  # bits, so a claimant that is alive reads as live and one that died mid-claim
+  # reads as dead and can be taken over.
+  #
+  # The published word carries the start-time bits, not the bare pid, so the
+  # CAS also defeats ABA through pid reuse: a claimant that judged pid P dead
+  # cannot CAS over a NEW process that reused P and registered in between,
+  # because that process published P with its own, different start-time bits.
+  # (Only when the start time is unreadable, and so recorded as zero, does the
+  # word fall back to the bare pid.)
+  #
+  # The anchor's three words are read seqlock-style: pid (acquire), boot and
+  # start (acquire, pairing with the claimant's release stores), then pid again.
+  # A changed pid means a claim landed in between, and the read is retried rather
+  # than judged on a mixture of two consumers' fields.
+
+  proc identityWord(pid, start: uint64): uint64 {.inline.} =
+    ## A published anchor's claim word: pid and start-time bits, marker clear.
+    ((start and ObsConsumerStartMask) shl 32) or (pid and ObsConsumerPidMask)
+
+  proc claimMarker(pid, start: uint64): uint64 {.inline.} =
+    ObsConsumerClaiming or identityWord(pid, start)
+
+  proc claimingVerdict(word: uint64): AnchorVerdict =
+    ## The verdict on a claim marker: the claimant's pid and the start-time bits
+    ## it recorded. A zero recorded value or an unreadable start time is UNKNOWN
+    ## and falls back to the pid alone, the convention `anchorVerdict` states. The
+    ## segment is per boot (`obsHeaderValid` refuses another boot's), so the
+    ## marker needs no boot id of its own.
+    let pid = word and ObsConsumerPidMask
+    if not pidAlive(pid): return avOwnerGone
+    let recorded = (word shr 32) and ObsConsumerStartMask
+    let now = processStartTime(int(pid))
+    if recorded != 0'u64 and now != 0'u64 and
+        (now and ObsConsumerStartMask) != recorded:
+      return avPidReused
+    avLive
+
+  proc readConsumerAnchor(r: ObsRing; word: var uint64): AnchorVerdict =
+    ## A consistent read of the anchor and its verdict; `word` is the claim word
+    ## the verdict was taken on, which is what a takeover must CAS from.
+    while true:
+      let cur = loadU64Acquire(r.base, ObsOffConsumerPid)
+      word = cur
+      if cur == 0: return avNoOwner
+      if (cur and ObsConsumerClaiming) != 0: return claimingVerdict(cur)
+      let boot = loadU64Acquire(r.base, ObsOffConsumerBoot)
+      let start = loadU64Acquire(r.base, ObsOffConsumerStart)
+      if loadU64Acquire(r.base, ObsOffConsumerPid) != cur: continue
+      return anchorVerdict(boot, cur and ObsConsumerPidMask, start)
+
+  proc registerConsumer*(r: ObsRing): ObsRegisterResult =
+    ## CLAIM the consumer anchor for this process, with the campaign's full anchor
     ## (boot id + pid + process START TIME), so a producer asking whether a daemon
     ## is attached cannot be fooled by pid reuse.
-    if not r.available: return
-    storeU64Relaxed(r.base, ObsOffConsumerBoot, bootId())
-    storeU64Relaxed(r.base, ObsOffConsumerStart, processStartTime(int(getpid())))
-    storeU64Release(r.base, ObsOffConsumerPid, uint64(getpid()))
+    ##
+    ## While the anchor names another live consumer (or one mid-claim) this
+    ## REFUSES with `orrRefusedLive` and changes nothing: the drain is MPSC and a
+    ## second drainer would corrupt `head`. An anchor whose consumer is shown dead
+    ## (`avStaleBoot`, `avOwnerGone`, `avPidReused`) is taken over. The result is
+    ## not discardable on purpose: a caller that ignores a refusal and drains
+    ## anyway is the defect this proc exists to prevent.
+    if not r.available: return orrUnavailable
+    let me = uint64(getpid())
+    let myBoot = bootId()
+    let myStart = processStartTime(int(me))
+    while true:
+      var cur: uint64
+      let verdict = r.readConsumerAnchor(cur)
+      if verdict == avLive:
+        # Live and naming this process (pid AND start time, which the verdict
+        # checked): a repeat registration. A marker is never "already": it is a
+        # claim in flight, possibly by another thread of this process.
+        if (cur and ObsConsumerClaiming) == 0 and
+            (cur and ObsConsumerPidMask) == me:
+          return orrAlreadyConsumer
+        return orrRefusedLive
+      # Empty, or a consumer shown dead: claim it from exactly the word judged. A
+      # failed CAS means another claimant (or a deregistration) moved the word
+      # since, so the anchor is judged afresh.
+      if not casU64(r.base, ObsOffConsumerPid, cur, claimMarker(me, myStart)):
+        continue
+      storeU64Release(r.base, ObsOffConsumerBoot, myBoot)
+      storeU64Release(r.base, ObsOffConsumerStart, myStart)
+      storeU64Release(r.base, ObsOffConsumerPid, identityWord(me, myStart))
+      return orrRegistered
 
   proc deregisterConsumer*(r: ObsRing) =
-    ## Clean shutdown. Producers keep publishing (and keep counting drops); they do
-    ## not fail, and they are not told.
+    ## Clean shutdown. Clears the anchor only when it names THIS process, so a
+    ## process that was refused, or was taken over after being judged dead, cannot
+    ## evict the consumer that holds it. Producers keep publishing (and keep
+    ## counting drops); they do not fail, and they are not told.
     if not r.available: return
-    storeU64Release(r.base, ObsOffConsumerPid, 0)
+    let me = uint64(getpid())
+    discard casU64(r.base, ObsOffConsumerPid,
+      identityWord(me, processStartTime(int(me))), 0)
 
   proc consumerVerdict*(r: ObsRing): AnchorVerdict =
     ## Which anchor check fired, rather than a boolean — the same reason M2 gives:
     ## reclamation and diagnostics must be able to log WHY, and `avPidReused` is a
-    ## different fact from `avOwnerGone`.
+    ## different fact from `avOwnerGone`. A registration caught mid-claim is
+    ## judged by the claimant's own pid and start-time bits.
     ##
     ## Deliberately NOT called by `publish`: consulting it costs a `kill(2)` probe,
     ## and putting a syscall on the observation hot path is precisely the thing this
     ## module exists to avoid. A client polls it out of band to decide whether to
     ## use standalone mode.
     if not r.available: return avNoOwner
-    anchorVerdict(loadU64Relaxed(r.base, ObsOffConsumerBoot),
-      loadU64Acquire(r.base, ObsOffConsumerPid),
-      loadU64Relaxed(r.base, ObsOffConsumerStart))
+    var word: uint64
+    r.readConsumerAnchor(word)
 
   proc consumerAttached*(r: ObsRing): bool {.inline.} =
     r.consumerVerdict() == avLive
@@ -987,7 +1107,7 @@ else:
   proc drainStallVerdict*(d: var DrainStallDetector; r: ObsRing;
     nowNs: int64): DrainStallVerdict = dsFlowing
   proc reserveTicketWithoutPublish*(r: ObsRing): bool = false
-  proc registerConsumer*(r: ObsRing) = discard
+  proc registerConsumer*(r: ObsRing): ObsRegisterResult = orrUnavailable
   proc deregisterConsumer*(r: ObsRing) = discard
   proc consumerVerdict*(r: ObsRing): AnchorVerdict = avNoOwner
   proc consumerAttached*(r: ObsRing): bool = false

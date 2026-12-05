@@ -195,7 +195,7 @@ prefault (blocks and times out cleanly). Reproduced on Darwin 25.5 / arm64.
 
 ### The observation ring (M4)
 
-A **third**, independent segment (format version 1), so a ring-format change cannot
+A **third**, independent segment (format version 2), so a ring-format change cannot
 destabilise admission. It rides [`nim-shm-queue`](../nim-shm-queue)'s Layer 1
 through its `EmbeddedRing` view — ticket-CAS append, release-store publish,
 single-consumer drain, atomic **signalled** drop counter — rather than growing a
@@ -227,6 +227,18 @@ The rules it enforces, each measured rather than asserted:
   sleeps and a producer must CAS that token from 1 to 0 to be the signaller. A
   producer's own `tail - head` snapshot would be a lost wakeup: the consumer can
   drain and park in the window between the snapshot and the append.
+- **One consumer at a time.** The drain is single-consumer, so `registerConsumer`
+  CLAIMS the consumer anchor (boot id, pid, start time) by CAS and never
+  overwrites it: while the anchor names a live consumer it returns
+  `orrRefusedLive` and changes nothing, and only a consumer shown dead (another
+  boot, a gone pid, or a reused one) is taken over. A claimant caught between
+  winning the claim and publishing its anchor is judged by its own pid and
+  start-time bits, carried in the claim marker, so it is never mistaken for the
+  dead consumer it replaces. The published claim word keeps those start-time
+  bits beside the pid, so a takeover CAS cannot land on a new process that
+  reused the dead consumer's pid. `deregisterConsumer` clears only the caller's own
+  anchor. `just test-obs-single-consumer` covers each case, including eight
+  claimants racing for the same anchor.
 
 **The ring is usable with no daemon attached.** `publish` never consults consumer
 liveness — that would put a `kill(2)` probe on the hot path — so with nobody
@@ -558,7 +570,9 @@ discard w.publishGrant(mySlot, grantValue)
 
 # DAEMON: create the ring, register, then drain WITHOUT polling.
 var ring = createObsRing("/tmp/runquota.obs", capacity = 4096, maxRecordLen = 256)
-ring.registerConsumer()
+# Registration CLAIMS the consumer anchor: one consumer at a time.
+if ring.registerConsumer() == orrRefusedLive:
+  quit "another live consumer already drains this ring"
 var buf: array[256, byte]
 var n = 0
 while running:

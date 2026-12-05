@@ -98,7 +98,7 @@ test: test-unit test-integration test-waitword test-wait-integration \
       test-fence-shape test-obsring test-obs-integration test-arbiter \
       test-arbiter-integration test-starvation test-hooks test-reclaim \
       test-registration-suspend test-concurrent-reapers test-kill-injection test-epoch-horizon test-anchor test-full-filesystem \
-      test-release-once test-obs-bounded-park
+      test-release-once test-obs-bounded-park test-obs-single-consumer
 
 # Unit: packed-budget arithmetic, fixed-claim-order enforcement, boot+pid+start-time
 # anchoring, over-release refusal, and the NEGATIVE controls proving the overcommit
@@ -378,6 +378,17 @@ test-release-once:
     mkdir -p test-logs
     nim c -r {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_release_once_d {{src-paths}} \
         tests/test_shm_lease_release_once.nim 2>&1 | tee test-logs/test-release-once.log
+
+# One consumer at a time: registration CLAIMS the consumer anchor. A second
+# live registration is refused and told so, a dead consumer is taken over, a
+# claimant caught mid-claim is judged by its own identity, and of many racing
+# claimants exactly one wins.
+test-obs-single-consumer:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p test-logs
+    nim c -r {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_obs_single_consumer_d {{src-paths}} \
+        tests/test_shm_lease_obs_single_consumer.nim 2>&1 | tee test-logs/test-obs-single-consumer.log
 
 # A consumer parked through `awaitRecord` with its default timeout recovers a
 # record whose signaller claimed the idle token and died before signalling: the
