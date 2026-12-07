@@ -249,6 +249,10 @@ type
     odrEmpty        ## nothing to drain, or the head slot is not yet published
     odrGot          ## a record was copied into the caller's buffer
     odrOverflowBuf  ## the caller's buffer is smaller than the stored record
+    odrMalformed    ## the published record's stored length exceeds
+                    ## `maxRecordLen`: a producer forged it. The record was
+                    ## retired uncopied and COUNTED AS A DROP, so the window
+                    ## that contains it reads `ccTruncated`
 
   ObsRegisterResult* = enum
     ## What one `registerConsumer` did. The drain is MPSC, so registration is a
@@ -347,7 +351,8 @@ when obsRingSupported:
   import std/[os, posix, times]
   from shm_queue/ring import EmbeddedRing, initEmbeddedRing, resetEmbeddedRing,
     tryPush, tryDrainOne, PushResult, DrainResult, prPushed, prDropped,
-    prOversize, prConsumerGone, drEmpty, drGot, drOverflowBuf, embeddedRingSize,
+    prOversize, prConsumerGone, drEmpty, drGot, drOverflowBuf, drMalformed,
+    embeddedRingSize,
     embeddedRingHeaderSize
   from shm_queue/segment import RingOffTail, RingOffHead, RingOffDropped,
     SlotOffReady, ringSlotsBaseOffset, slotStrideFor
@@ -602,7 +607,9 @@ when obsRingSupported:
 
   proc acceptedCount*(r: ObsRing): uint64 {.inline.} =
     ## Records the ring ACCEPTED (the ticket counter). `accepted + dropped` is what
-    ## the producers offered; `accepted - pending` is what the consumer has taken.
+    ## the producers offered, plus any malformed records (accepted, then retired
+    ## by the consumer and counted as drops, see `drainOne`); `accepted - pending`
+    ## is what the consumer has taken.
     if not r.available: return 0
     loadU64Acquire(r.base, ObsRingOff + RingOffTail)
 
@@ -612,9 +619,10 @@ when obsRingSupported:
     loadU64Acquire(r.base, ObsRingOff + RingOffHead)
 
   proc droppedCount*(r: ObsRing): uint64 {.inline.} =
-    ## SIGNALLED ring-full drops, from `nim-shm-queue`'s atomic counter. This is the
-    ## number OS-2 is about: it is what makes a truncated window admit to being
-    ## truncated instead of presenting as complete.
+    ## SIGNALLED ring-full drops, from `nim-shm-queue`'s atomic counter, plus the
+    ## malformed records `drainOne` retired. This is the number OS-2 is about: it
+    ## is what makes a truncated window admit to being truncated instead of
+    ## presenting as complete.
     if not r.available: return 0
     loadU64Acquire(r.base, ObsRingOff + RingOffDropped)
 
@@ -969,12 +977,26 @@ when obsRingSupported:
     ## writing reads as `odrEmpty` and is retried, never returned as garbage — that
     ## is the substrate's release-store publish protocol, and it is why "no torn
     ## records" is a property of the structure rather than of a checksum.
+    ##
+    ## **The producers are untrusted** (transport spec, "The ring is an untrusted
+    ## channel"). A published record whose stored length exceeds `maxRecordLen`
+    ## is retired by the substrate without being copied; this layer then adds it
+    ## to the ring's drop counter and returns `odrMalformed`, so one producer's
+    ## forged length neither stalls the drain for every other producer nor lets
+    ## the window that lost it read as complete. Pass a buffer of at least
+    ## `maxRecordLen`: then `odrOverflowBuf` cannot happen, and no record can hold
+    ## the drain by its length.
     outLen = 0
     if not r.available: return odrEmpty
     case r.ring.tryDrainOne(outBuf, outLen)
     of drEmpty: odrEmpty
     of drGot: odrGot
     of drOverflowBuf: odrOverflowBuf
+    of drMalformed:
+      # The drop counter is the one `windowCompleteness` reads. Producers add to
+      # it atomically on a full ring, so the consumer's add must be atomic too.
+      discard addU64SeqCst(r.base, ObsRingOff + RingOffDropped, 1)
+      odrMalformed
 
   proc awaitRecord*(r: ObsRing; timeoutNs: int64 = 0;
       parks: ptr int = nil): ObsWaitResult =

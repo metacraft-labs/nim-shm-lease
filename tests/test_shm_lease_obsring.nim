@@ -38,6 +38,9 @@
 ##    `delivered + dropped == produced` identity, and `windowCompleteness` reporting
 ##    `ccTruncated` for a window that lost records — with the control that a window
 ##    which lost none reports `ccComplete`, so the verdict is not a constant.
+##    A hostile producer's record whose stored length exceeds `maxRecordLen` is
+##    retired as `odrMalformed`, counted as a drop, and does not hold back the
+##    records behind it (the transport spec's "untrusted channel" rule).
 ##
 ## 5. THE SYSCALL COUNTER IS RE-CALIBRATED HERE. M3 calibrated it; this suite does
 ##    not inherit that. If the instrument is wrong, every syscall number in M4 is
@@ -52,6 +55,7 @@
 
 import std/[os, posix, unittest]
 import shm_lease/[obsring, waitword, syscount, anchor]
+from shm_queue/segment import ringSlotsBaseOffset, slotStrideFor, SlotOffBlobLen
 
 var tmpCounter = 0
 proc freshPath(tag: string): string =
@@ -416,6 +420,36 @@ else:
     var buf: array[RecLen, byte]
     check r.drainOne(buf, n) == odrGot
     check recOk(buf, n)
+    r.detach()
+
+  test "a producer's forged record length is a counted drop, not a stall":
+    # Any process that maps the ring can rewrite a PUBLISHED record's length
+    # word. A length past `maxRecordLen` must be retired and counted as a drop,
+    # with the next producer's record still delivered; otherwise one user stalls
+    # the drain for every other user on the machine, uncounted.
+    let path = freshPath("forged")
+    defer: cleanup(path)
+    var r = createObsRing(path, 8, RecLen)
+    check r.available
+    check r.publish(mkRec(5, 0)) == oprPublished   # ticket 0, made hostile
+    check r.publish(mkRec(6, 1)) == oprPublished   # ticket 1, another producer
+    let lenOff = ObsRingOff + ringSlotsBaseOffset() + 0 * slotStrideFor(RecLen) +
+      SlotOffBlobLen
+    cast[ptr uint32](addr r.base[lenOff])[] = uint32(RecLen * 1000)
+    let w0 = r.droppedCount()
+    var buf: array[RecLen, byte]                  # a `maxRecordLen` buffer
+    var n = -1
+    check r.drainOne(buf, n) == odrMalformed
+    check n == 0
+    check r.droppedCount() == w0 + 1              # counted with the drops...
+    check r.windowCompleteness(w0) == ccTruncated # ...so the window says so
+    check r.drainOne(buf, n) == odrGot            # and the next record flows
+    check recOk(buf, n)
+    check buf[0] == 6
+    check r.drainOne(buf, n) == odrEmpty
+    check r.pendingCount() == 0'u64
+    # Both tickets are retired: one delivered plus one dropped is the two produced.
+    check r.drainedCount() == 2'u64
     r.detach()
 
  # =========================================================================
