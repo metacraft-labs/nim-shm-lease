@@ -240,7 +240,9 @@ type
     ## What one append did. NONE of these is a failure of the execution being
     ## observed; a caller that treats any of them as fatal has violated OS-1.
     oprPublished    ## appended, and signalled iff the consumer was idle
-    oprDropped      ## the ring was full: SIGNALLED drop, the counter moved
+    oprDropped      ## the record was not kept and the drop counter moved: the
+                    ## ring was full (SIGNALLED drop), or its tickets are used up
+                    ## (`prExhausted`, which this layer counts itself)
     oprOversize     ## longer than `maxRecordLen`; the ring is UNCHANGED and this
                     ## is NOT counted as a drop — it is a caller bug, not pressure
     oprUnavailable  ## no segment attached (portable arm, or attach failed)
@@ -351,7 +353,7 @@ when obsRingSupported:
   import std/[os, posix, times]
   from shm_queue/ring import EmbeddedRing, initEmbeddedRing, resetEmbeddedRing,
     tryPush, tryDrainOne, PushResult, DrainResult, prPushed, prDropped,
-    prOversize, prConsumerGone, drEmpty, drGot, drOverflowBuf, drMalformed,
+    prOversize, prExhausted, prConsumerGone, drEmpty, drGot, drOverflowBuf, drMalformed,
     embeddedRingSize,
     embeddedRingHeaderSize
   from shm_queue/segment import RingOffTail, RingOffHead, RingOffDropped,
@@ -620,7 +622,8 @@ when obsRingSupported:
 
   proc droppedCount*(r: ObsRing): uint64 {.inline.} =
     ## SIGNALLED ring-full drops, from `nim-shm-queue`'s atomic counter, plus the
-    ## malformed records `drainOne` retired. This is the number OS-2 is about: it
+    ## malformed records `drainOne` retired and the appends `publish` lost to an
+    ## exhausted ring (`prExhausted`). This is the number OS-2 is about: it
     ## is what makes a truncated window admit to being truncated instead of
     ## presenting as complete.
     if not r.available: return 0
@@ -917,6 +920,18 @@ when obsRingSupported:
     discard addU64SeqCst(r.base, ObsOffSignals, 1)
     discard bumpAndWake(r.base, r.waitOff)
 
+  proc countExhausted(r: ObsRing): ObsPublishResult {.inline.} =
+    ## The substrate refused the append because the ring's tickets are used up
+    ## (`prExhausted`, `Shm-Queue-Library.md` §1b "Counters never wrap"). The
+    ## ring is unchanged and the substrate counted no drop, but the observation is
+    ## lost all the same, so this layer adds it to the drop counter that
+    ## `windowCompleteness` reads (the same counter `drainOne` charges a forged
+    ## record to). A window that lost a record must read `ccTruncated` (OS-2),
+    ## whatever the reason it was lost. Producers add to the counter atomically,
+    ## so this add is atomic too.
+    discard addU64SeqCst(r.base, ObsRingOff + RingOffDropped, 1)
+    oprDropped
+
   proc publish*(r: ObsRing; rec: openArray[byte]): ObsPublishResult =
     ## THE HOT PATH. One ticket CAS, one `memcpy`, one release store, one seq-cst
     ## fence and one 32-bit load. No syscall, no fsync, no blocking, no reply, and
@@ -926,7 +941,9 @@ when obsRingSupported:
     ## (`oprDropped`). It does not wait for a slot: the substrate offers a
     ## block-on-full policy and it is deliberately not used here, because blocking a
     ## monitored process to preserve an advisory record inverts the priority this
-    ## whole component exists to enforce.
+    ## whole component exists to enforce. A ring whose tickets are used up
+    ## (`prExhausted`) loses the record too, and returns `oprDropped` with the
+    ## drop counter moved, so the window reads `ccTruncated`.
     if not r.available: return oprUnavailable
     scheduleHook(slpBeforeObsPublish)
     let pr = r.ring.tryPush(rec)
@@ -934,6 +951,7 @@ when obsRingSupported:
     case pr
     of prOversize: return oprOversize
     of prDropped: return oprDropped
+    of prExhausted: return r.countExhausted()
     of prConsumerGone: return oprDropped    # unreachable: this ring is drop-on-full
     of prPushed: discard
     # THE SIGNALLING RULE. See this module's header for why the emptiness test is
@@ -960,6 +978,7 @@ when obsRingSupported:
     case pr
     of prOversize: return oprOversize
     of prDropped: return oprDropped
+    of prExhausted: return r.countExhausted()
     of prConsumerGone: return oprDropped
     of prPushed: discard
     scheduleHook(slpBeforeObsSignal)

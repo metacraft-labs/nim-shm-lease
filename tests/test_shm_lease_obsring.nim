@@ -55,7 +55,8 @@
 
 import std/[os, posix, unittest]
 import shm_lease/[obsring, waitword, syscount, anchor]
-from shm_queue/segment import ringSlotsBaseOffset, slotStrideFor, SlotOffBlobLen
+from shm_queue/segment import ringSlotsBaseOffset, slotStrideFor, SlotOffBlobLen,
+  RingOffHead, RingOffTail
 
 var tmpCounter = 0
 proc freshPath(tag: string): string =
@@ -450,6 +451,39 @@ else:
     check r.pendingCount() == 0'u64
     # Both tickets are retired: one delivered plus one dropped is the two produced.
     check r.drainedCount() == 2'u64
+    r.detach()
+
+  test "a ring whose tickets are used up counts the lost record as a drop":
+    # The substrate refuses a push at `tail` = 2^64 − 1 with `prExhausted`
+    # (`Shm-Queue-Library.md` §1b "Counters never wrap") and counts no drop of
+    # its own. The observation is lost all the same, so `publish` must count it
+    # and the window must read truncated (OS-2). The counters are planted: no
+    # ring reaches them by use.
+    let path = freshPath("exhausted")
+    defer: cleanup(path)
+    var r = createObsRing(path, 8, RecLen)
+    check r.available
+    const last = high(uint64)
+    cast[ptr uint64](addr r.base[ObsRingOff + RingOffHead])[] = last - 1
+    cast[ptr uint64](addr r.base[ObsRingOff + RingOffTail])[] = last - 1
+    let w0 = r.droppedCount()
+    # The last ticket is an ordinary append: the control for what follows.
+    check r.publish(mkRec(7, 0)) == oprPublished
+    check r.windowCompleteness(w0) == ccComplete
+    var buf: array[RecLen, byte]
+    var n = 0
+    check r.drainOne(buf, n) == odrGot
+    check recOk(buf, n)
+    check buf[0] == 7
+    # Past it, the record is lost and counted, and the counters do not wrap.
+    check r.publish(mkRec(7, 1)) == oprDropped
+    check r.droppedCount() == w0 + 1
+    check r.windowCompleteness(w0) == ccTruncated
+    check r.publishForcedSignal(mkRec(7, 2)) == oprDropped
+    check r.droppedCount() == w0 + 2
+    check cast[ptr uint64](addr r.base[ObsRingOff + RingOffTail])[] == last
+    check cast[ptr uint64](addr r.base[ObsRingOff + RingOffHead])[] == last
+    check r.drainOne(buf, n) == odrEmpty
     r.detach()
 
  # =========================================================================
