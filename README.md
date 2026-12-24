@@ -7,9 +7,11 @@ CPU slots, coarse memory units, process count and IO weight packed into **one
 Sibling to [`nim-shm-queue`](../nim-shm-queue) (MPSC ring) and
 [`nim-shm-gset`](../nim-shm-gset) (grow-only set) — and, since M4, a **consumer** of
 `nim-shm-queue`: the observation ring rides its Layer 1 rather than growing a second
-copy of the same MPSC protocol, so the sibling checkout must be present to build
-`shm_lease/obsring` (`config.nims`, the `Justfile` and the nimble task each thread
-`--path:../nim-shm-queue/src` when the directory exists). This is the POC library of the
+copy of the same MPSC protocol, so a nim-shm-queue source tree must be present to build
+`shm_lease/obsring`. `config.nims`, the `Justfile`, the nimble task and
+`tests/check-fence-shape.sh` each put `$SHM_QUEUE_SRC` on the path when it is set,
+and `../nim-shm-queue/src` otherwise; a set `SHM_QUEUE_SRC` without
+`shm_queue/ring.nim` under it is refused, never replaced by the sibling. This is the POC library of the
 _RunQuota Observation Store & Shared-Memory Transport_ campaign —
 `reprobuild-specs/RunQuota-Observation-Store.milestones.org`, phase 1 — and its
 design authority is

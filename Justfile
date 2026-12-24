@@ -26,13 +26,25 @@ nim-flags := "--skipParentCfg --skipUserCfg --hints:off --threads:on --warning:B
 # recipe working directory (this file's directory).  Nim's default,
 # `~/.cache/nim/<module>_<d|r>`, is shared by every checkout on the machine.
 nimcache := ".nimcache"
-# `--path:../nim-shm-queue/src` is the M4 dependency: the observation ring rides
+# `shm-queue-src` is the M4 dependency: the observation ring rides
 # `nim-shm-queue`'s Layer 1 (ticket-CAS append, release-store publish,
 # single-consumer drain, atomic signalled drop counter) rather than growing a
-# second copy of the same MPSC protocol. The sibling checkout is the workspace
-# layout; `shm_lease.nimble` threads the same path when the directory exists, which
-# is the convention `nim-shm-queue` itself already uses for its vendored libs.
-src-paths := "--path:src --path:tests --path:../nim-shm-queue/src"
+# second copy of the same MPSC protocol. It is `$SHM_QUEUE_SRC` when that is set,
+# so a consumer or a CI lane can run these recipes against a nim-shm-queue tree of
+# its choosing, and the sibling checkout `../nim-shm-queue/src` (the workspace
+# layout) otherwise. A relative value is read from this file's directory, where
+# the recipes run. A set value with no `shm_queue/ring.nim` under it stops every
+# recipe before anything compiles, and never falls back to the sibling; an empty
+# value counts as unset.
+# `config.nims` explains the rule; `tests/test_shm_queue_src.nim` checks it here.
+shm-queue-src := if env("SHM_QUEUE_SRC", "") == "" {
+    "../nim-shm-queue/src"
+} else if path_exists(env("SHM_QUEUE_SRC") / "shm_queue/ring.nim") == "true" {
+    env("SHM_QUEUE_SRC")
+} else {
+    error("Justfile: SHM_QUEUE_SRC='" + env("SHM_QUEUE_SRC") + "' is not a nim-shm-queue source tree: there is no shm_queue/ring.nim under it. Unset it to build against ../nim-shm-queue/src.")
+}
+src-paths := "--path:src --path:tests --path:" + quote(shm-queue-src)
 
 # --- Default targets ---
 
@@ -98,7 +110,8 @@ test: test-unit test-integration test-waitword test-wait-integration \
       test-fence-shape test-obsring test-obs-integration test-arbiter \
       test-arbiter-integration test-starvation test-hooks test-reclaim \
       test-registration-suspend test-concurrent-reapers test-kill-injection test-epoch-horizon test-anchor test-full-filesystem \
-      test-release-once test-obs-bounded-park test-obs-single-consumer
+      test-release-once test-obs-bounded-park test-obs-single-consumer \
+      test-shm-queue-src
 
 # Unit: packed-budget arithmetic, fixed-claim-order enforcement, boot+pid+start-time
 # anchoring, over-release refusal, and the NEGATIVE controls proving the overcommit
@@ -200,6 +213,18 @@ test-fence-shape:
     set -euo pipefail
     mkdir -p test-logs
     tests/check-fence-shape.sh 2>&1 | tee test-logs/test-fence-shape.log
+
+# `SHM_QUEUE_SRC` chooses the nim-shm-queue tree that `config.nims`, this file,
+# the nimble task and the fence-shape script build against, and a value that
+# names no nim-shm-queue tree is refused rather than replaced by the sibling. A
+# poisoned copy of the tree proves which one was compiled; the header of
+# `tests/test_shm_queue_src.nim` lists the checks. It runs `just` itself.
+test-shm-queue-src:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p test-logs
+    nim c -r {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_queue_src_d {{src-paths}} \
+        tests/test_shm_queue_src.nim 2>&1 | tee test-logs/test-shm-queue-src.log
 
 # M4 unit: the observation ring. The segment format and its refusals, position
 # independence across two bases, OS-1 (publishing never blocks, never fails, needs

@@ -14,12 +14,26 @@ requires "nim >= 2.0.0"
 import std/os
 
 proc siblingPaths(): string =
-  ## M4's observation ring builds against `nim-shm-queue`'s Layer 1 ring. When the
-  ## sibling checkout is present (the workspace layout) thread its source path, the
-  ## same convention `nim-shm-queue` itself uses for its vendored libraries.
+  ## M4's observation ring builds against `nim-shm-queue`'s Layer 1 ring:
+  ## `$SHM_QUEUE_SRC` when it is set, otherwise the sibling checkout when it is
+  ## present (the workspace layout), the same convention `nim-shm-queue` itself
+  ## uses for its vendored libraries. A set `SHM_QUEUE_SRC` with no
+  ## `shm_queue/ring.nim` under it stops the task and never falls back to the
+  ## sibling; a relative value is read from the checkout root, and an empty one
+  ## counts as unset. `config.nims`
+  ## applies the same rule to every compile and explains it.
   result = ""
-  if dirExists("../nim-shm-queue/src"):
-    result.add " --path:../nim-shm-queue/src "
+  let fromEnv = getEnv("SHM_QUEUE_SRC")
+  if fromEnv.len == 0:
+    if dirExists("../nim-shm-queue/src"):
+      result.add " --path:../nim-shm-queue/src "
+    return
+  let tree = if isAbsolute(fromEnv): fromEnv else: thisDir() / fromEnv
+  if not fileExists(tree / "shm_queue" / "ring.nim"):
+    quit("shm_lease.nimble: SHM_QUEUE_SRC='" & fromEnv & "' is not a nim-shm-queue source " &
+      "tree: there is no shm_queue/ring.nim under '" & tree & "'. Unset it " &
+      "to build against ../nim-shm-queue/src.", 1)
+  result.add " --path:" & quoteShell(tree) & " "
 
 const nimFlags = "--hints:off --threads:on --warning:BareExcept:off --path:src "
 

@@ -31,6 +31,7 @@ tests/test_shm_lease_obs_single_consumer
 tests/test_shm_lease_epoch_horizon
 tests/test_shm_lease_full_filesystem
 tests/test_nimcache_is_worktree_local
+tests/test_shm_queue_src
 benchmarks/bench_claim
 benchmarks/bench_wait
 benchmarks/bench_obsring
