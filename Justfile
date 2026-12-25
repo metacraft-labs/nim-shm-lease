@@ -201,7 +201,7 @@ test-wait-integration:
 # `fullFence()` from `waitword.nim` and all twenty-eight litmus verdicts still pass.
 # The person who would delete it is optimising `src/` and runs `just test`; this is
 # the tier that has to notice. It needs nothing `test` does not already need — the
-# Nim compiler and the platform's `objdump`.
+# Nim compiler and the platform's `objdump`, which `repro.nim` declares in `uses:`.
 #
 # It FAILS rather than degrading to green when it cannot read what it is checking
 # (symbol missing, unfamiliar codegen, unknown architecture); see the script header
