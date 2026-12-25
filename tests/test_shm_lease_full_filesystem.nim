@@ -16,10 +16,11 @@
 ##
 ## THE FILE SYSTEM IS REAL. Each creator runs in a child process (this same
 ## binary, re-executed with `--create <kind> <dir>`) inside a mount namespace of
-## the test's own (`unshare --user --map-root-user --mount`), on a 256 KiB tmpfs
-## that a filler file has taken every block of. Nothing outside the test can
-## see or fill it. A child is needed because the failure being guarded against
-## is a fatal signal: in-process, it would take the test runner down with it.
+## the test's own (`unshare --user --map-root-user --mount --propagation slave`),
+## on a 256 KiB tmpfs that a filler file has taken every block of. Nothing
+## outside the test can see or fill it. A child is needed because the failure
+## being guarded against is a fatal signal: in-process, it would take the test
+## runner down with it.
 ## The control runs the same harness on the same tmpfs without the filler and
 ## requires every creator to succeed there, so the full case's refusal is the
 ## full file system's doing and not the harness's.
@@ -119,13 +120,18 @@ exit 0
     createDir(result)
 
   proc runOn(unshareExe, kind, fill: string): Outcome =
+    ## `slave`, because unshare's default is `private`: a private copy of a mount
+    ## stays when the host unmounts it, and keeps that file system in use until
+    ## the child ends. In a slave namespace an unmount of a shared host mount
+    ## arrives here too, and the tmpfs mounted here does not reach the host.
     let root = scratchDir("fullfs")
     let outDir = scratchDir("fullfsout")
     defer:
       removeDir(root)
       removeDir(outDir)
     let p = startProcess(unshareExe,
-      args = ["--user", "--map-root-user", "--mount", "sh", "-c", Harness, "sh",
+      args = ["--user", "--map-root-user", "--mount",
+        "--propagation", "slave", "sh", "-c", Harness, "sh",
         root, outDir, getAppFilename(), kind, fill],
       options = {poStdErrToStdOut})
     result.harnessOutput = p.outputStream.readAll()
@@ -146,7 +152,8 @@ exit 0
     var probeOutput = "no unshare on PATH"
     if unshareExe.len > 0:
       let p = startProcess(unshareExe,
-        args = ["--user", "--map-root-user", "--mount", "true"],
+        args = ["--user", "--map-root-user", "--mount",
+          "--propagation", "slave", "true"],
         options = {poStdErrToStdOut})
       probeOutput = p.outputStream.readAll()
       namespacesOk = p.waitForExit() == 0

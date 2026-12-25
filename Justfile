@@ -143,8 +143,9 @@ test-anchor:
 # instead of dying of SIGBUS on its first store through the mapping. Real
 # processes on a real 256 KiB tmpfs that a filler has taken every block of, in
 # a mount namespace of the test's own (`unshare --user --map-root-user
-# --mount`); the same tmpfs with room is the control. Linux only, skipped
-# elsewhere; a host without unprivileged namespaces FAILS rather than skipping.
+# --mount --propagation slave`); the same tmpfs with room is the control. Linux
+# only, skipped elsewhere; a host without unprivileged namespaces FAILS rather
+# than skipping.
 test-full-filesystem:
     #!/usr/bin/env bash
     set -euo pipefail
