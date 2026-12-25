@@ -1,8 +1,7 @@
 ## Justfile — nim-shm-lease.
 ##
-## Recipe taxonomy (per `codetracer-specs/Repo-Requirements.md`, matching the
-## sibling `nim-shm-queue`): top-level aggregates `build`, `test`, `lint`,
-## `format`/`fmt`, plus `bench` and `clean`.
+## Recipe taxonomy (matching the sibling `nim-shm-queue`): top-level aggregates
+## `build`, `test`, `lint`, `format`/`fmt`, plus `bench` and `clean`.
 ##
 ## `nimble test` runs the same three files, but only once the repo has at least one
 ## commit (nimble derives the package version from the VCS revision). This `just`

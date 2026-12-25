@@ -3,19 +3,15 @@
 ## RunQuota daemon, in its **own segment**, with **counted** drops and a consumer
 ## that **never polls**.
 ##
-## Design authority, in order of precedence:
-##   * `reprobuild-specs/RunQuota-Shared-Memory-Structures.md` — THE FORMAT AND
-##     ALGORITHM CONTRACT: the conventions every segment obeys (position
-##     independence, publish-before-write, anchoring, format versioning, page-size
-##     awareness, schedule hooks, portable no-op arm) and §"Structures Not Yet
-##     Built", which is this structure.
-##   * `reprobuild-specs/RunQuota-Shared-Memory-Transport.md` §"The Observation
-##     Ring" (the requirements) and §"Waiting Without Spinning".
-##   * `reprobuild-specs/RunQuota-Observation-Store.md` §"Write Path" and
-##     §"Capture completeness" (what the ring carries, and why a drop must be
-##     visible).
-##   * campaign milestone `RunQuota-Observation-Store.milestones.org` ** M4, whose
-##     gate lives in `tests/test_shm_lease_obs_multiprocess.nim`.
+## What it obeys, in order of precedence:
+##   * the conventions every segment obeys: position independence,
+##     publish-before-write, anchoring, format versioning, page-size awareness,
+##     schedule hooks, a portable no-op arm;
+##   * bounded, with counted drops, and a consumer that waits without spinning;
+##   * every drop is visible, so a reader can tell how complete the captured
+##     observations are;
+##   * milestone M4, whose gate lives in
+##     `tests/test_shm_lease_obs_multiprocess.nim`.
 ##
 ## WHY A RING AND NOT A SET. `nim-shm-gset` dedups at the source, which is right
 ## for path probes and FATAL for events: two executions of the same test are two

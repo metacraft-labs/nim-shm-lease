@@ -12,10 +12,7 @@ copy of the same MPSC protocol, so a nim-shm-queue source tree must be present t
 `tests/check-fence-shape.sh` each put `$SHM_QUEUE_SRC` on the path when it is set,
 and `../nim-shm-queue/src` otherwise; a set `SHM_QUEUE_SRC` without
 `shm_queue/ring.nim` under it is refused, never replaced by the sibling. This is the POC library of the
-_RunQuota Observation Store & Shared-Memory Transport_ campaign —
-`reprobuild-specs/RunQuota-Observation-Store.milestones.org`, phase 1 — and its
-design authority is
-`reprobuild-specs/RunQuota-Shared-Memory-Transport.md`.
+_RunQuota Observation Store & Shared-Memory Transport_ campaign, phase 1.
 
 ## Status: M2 + M3 + M4 + M5 + M6 + M7
 
@@ -168,9 +165,9 @@ it on every platform with real processes.
 | macOS    | pid 1's start time | `sysctl(KERN_PROC_PID)` → `kp_proc.p_starttime` | `kill(pid, 0)`; `EPERM` is existence |
 | Windows  | kernel boot time minus its clock-step bias (`NtQuerySystemInformation(SystemTimeOfDayInformation)`) -- NOT "now minus `GetTickCount64()`", which moves between calls | `GetProcessTimes` creation time | `OpenProcess` + a zero-timeout wait: a process object outlives its process while a handle is held, so a successful open is not proof of life |
 
-The Windows choices, and why the first differs from the design table it
-replaced, are recorded in `reprobuild-specs/RunQuota-Shared-Memory-Structures.md`
-§"Implemented on Windows (added 2026-09-25)". `pageSize()` and the new
+The Windows row gives each choice with its reason; the boot id differs from
+the design it replaced because "now minus `GetTickCount64()`" moves between
+calls. `pageSize()` and the new
 `allocationGranularity()` (the alignment a chosen mapping base needs: 64 KiB on
 Windows, the page size elsewhere) are asked of the system on Windows too.
 
@@ -510,9 +507,8 @@ completed un-stolen — 65× the timeout**. Lowering the default will therefore 
 straightforwardly help. The anchor half is unaffected, since it needs one probe
 rather than two observations.
 
-Full write-up, including the load model, the host caveats and the threats to
-validity: `reprobuild-specs/RunQuota-Shm-Preemption-Study.md`. Harness:
-`benchmarks/probe_preemption.nim`.
+Harness: `benchmarks/probe_preemption.nim`; its header states what it
+measures and what it does not.
 
 ## API sketch
 

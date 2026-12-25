@@ -1,10 +1,7 @@
 ## `nim-shm-lease` **M3** — a futex-class cross-process blocking wrapper.
 ##
-## Design authority: `reprobuild-specs/RunQuota-Shared-Memory-Transport.md`
-## §"Waiting Without Spinning"; campaign milestone
-## `reprobuild-specs/RunQuota-Observation-Store.milestones.org` ** M3, which this
-## module implements and whose gate lives in
-## `tests/test_shm_lease_wait_multiprocess.nim`.
+## It waits without spinning. This module implements milestone M3, whose gate
+## lives in `tests/test_shm_lease_wait_multiprocess.nim`.
 ##
 ## WHY THIS EXISTS. The whole motivation for shared memory is to remove IPC
 ## waiting from process startup, and a busy wait would *defeat* that motivation

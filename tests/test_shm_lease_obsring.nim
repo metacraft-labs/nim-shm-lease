@@ -1,8 +1,7 @@
 ## M4 unit tests for the observation ring (`shm_lease/obsring`).
 ##
-## `RunQuota-Observation-Store.milestones.org` * Introduction:
-##   "An invariant is proven only by a test that FAILS when the invariant is
-##    violated -- not by inspection."
+## An invariant is proven only by a test that FAILS when the invariant is
+## violated, not by inspection.
 ## So every claim below is paired with a control that makes the assertion move.
 ##
 ## MOCKS: none, and the one place a mock would be tempting is the place it would

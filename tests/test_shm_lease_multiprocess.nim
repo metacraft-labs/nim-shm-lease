@@ -1,6 +1,6 @@
 ## THE M2 GATE — multi-process packed-budget reservation.
 ##
-## `RunQuota-Observation-Store.milestones.org` ** M2 :gate:
+## The gate, as the milestone states it:
 ##   "Multi-process test: N processes concurrently claim and release
 ##    multi-dimensional reservations (CPU slots, memory in coarse units, process
 ##    count, IO weight) against a shared packed budget. Asserts no overcommit ever
@@ -734,9 +734,8 @@ suite "M2 gate: N processes over one shared packed budget":
 
 suite "M2 gate has teeth: the same harness over a fit-check-free claim":
   test "a whole-word subtract with no per-dimension fit test IS caught":
-    # `RunQuota-Observation-Store.milestones.org` * Introduction:
-    #   "An invariant is proven only by a test that FAILS when the invariant is
-    #    violated -- not by inspection."
+    # An invariant is proven only by a test that FAILS when the invariant is
+    # violated, not by inspection.
     # So run the identical multi-process harness with the identical sampler, and
     # change exactly one thing: the claim skips `fitsPacked`. If the sampler then
     # reports zero violations, PART 1's zero means nothing.

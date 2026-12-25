@@ -1,20 +1,21 @@
 # THE MCL STANDARD HOOK SET (`mcl-standard-hooks`), portable committed form --
 # PARTIAL ADOPTION, AND THE SHORTFALL IS STATED RATHER THAN HIDDEN.
 #
-# metacraft-dev-guidelines/policies/repo-requirements.md §4 requires the whole
-# set, so this file is a RECORDED SHORTFALL, not a claim of compliance. What it
-# does carry is the part that had zero adoption cost and the part the campaign
-# proved fires: the two committed-binary refusals. What it does not carry is the
-# formatting tier, for the measured reason below.
+# Every repository must adopt the set whole, so this file is a RECORDED
+# SHORTFALL, not a claim of compliance. What it does carry is the part that had
+# zero adoption cost and the part the campaign proved fires: the two
+# committed-binary refusals. What it does not carry is the formatting tier, for
+# the measured reason below.
 #
-# §4.1 says which adoption form is ours: a repo that consumes the devops-modules
+# The set is adopted in one of two forms. A repo that consumes the devops-modules
 # flake imports `nixos-modules.modules.flake.git-hooks`; anything else -- and
 # every Windows developer -- copies the block from devops-modules'
 # `git-hooks/mcl-standard-hooks.yaml` into a committed
 # `.pre-commit-config.yaml` and pins `rev:` to a devops-modules sha. This repo
-# has no `flake.nix`, and §4.1 is explicit that this is not itself a defect:
-# "a repo that is deliberately flake-free for Windows support is not defective;
-# its fix is a committed config, not a new flake." Having NO hooks was the defect.
+# uses the second form. It has no `flake.nix`, and that is not the defect:
+# staying without a flake keeps it usable on Windows, so its hooks come from
+# this committed file rather than from a flake added for them. Having NO hooks
+# was the defect.
 #
 # Install:  prek install --install-hooks     (or: pre-commit install)
 # Run:      prek run --all-files

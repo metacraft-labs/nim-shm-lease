@@ -3,8 +3,7 @@
 ##
 ## THE PROPERTY. A creator that cannot make its segment returns a value whose
 ## `available` is false, and the consumer falls back to the socket
-## (reprobuild-pm `spec/RunQuota-Shared-Memory-Structures.md`, "Conventions
-## Every Segment Obeys", "Backing before mapping"). A file system that is full,
+## (every segment is backed before it is mapped). A file system that is full,
 ## or on which the user is over quota, is one way of not being able to make it,
 ## and it must end the same way as every other: `available == false`, and no
 ## file left where a reader would look for the segment.
@@ -13,8 +12,7 @@
 ## `createObsRing` sized the new file with `ftruncate`, which only moves the
 ## end of file, mapped it, and stored the header through the mapping. On a full
 ## file system that first store is a page fault nothing can back, and the
-## kernel delivers SIGBUS to the creator (reprobuild-pm
-## `issues/2026-11-20-shm-lease-segments-are-sized-with-ftruncate-alone-and-fault-on-a-full-filesystem.md`).
+## kernel delivers SIGBUS to the creator.
 ##
 ## THE FILE SYSTEM IS REAL. Each creator runs in a child process (this same
 ## binary, re-executed with `--create <kind> <dir>`) inside a mount namespace of

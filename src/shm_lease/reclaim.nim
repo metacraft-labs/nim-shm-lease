@@ -1,12 +1,10 @@
 ## `nim-shm-lease` **M7** — RECLAMATION: giving back the capacity a dead client
 ## is still holding.
 ##
-## Design authority: `reprobuild-specs/RunQuota-Shared-Memory-Transport.md`
-## §"5. Reservation reclamation is the residual cost, independent of algorithm";
-## anchoring rules in `reprobuild-specs/RunQuota-Shared-Memory-Structures.md`
-## §"Conventions Every Segment Obeys"; campaign milestone
-## `reprobuild-specs/RunQuota-Observation-Store.milestones.org` ** M7, whose gate
-## lives in `tests/test_shm_lease_kill_injection.nim` and
+## Reclaiming the reservations of dead clients is the cost that remains whatever
+## the admission algorithm. A slot's owner is anchored by boot id, pid and
+## process start time, so a dead or reused pid is told apart from a live owner.
+## The M7 gate lives in `tests/test_shm_lease_kill_injection.nim` and
 ## `tests/test_shm_lease_reclaim.nim`.
 ##
 ## ===========================================================================
@@ -95,12 +93,10 @@
 ## WHAT A PASS DOES, AND WHY DYING INSIDE ONE COSTS NOTHING
 ## ===========================================================================
 ##
-## **PASSES ARE MUTUALLY EXCLUSIVE.** Design authority:
-## `reprobuild-pm/spec/RunQuota-Shared-Memory-Structures.md` §"What a pass does,
-## and why dying inside one costs nothing", first two paragraphs. A pass runs only
-## while it holds the segment's REAPER LOCK: `flock(LOCK_EX | LOCK_NB)` on the
-## segment file. A pass that cannot take it SKIPS — it stores nothing, not even
-## its grace observations, and says why in `ReclaimReport.skip`.
+## **PASSES ARE MUTUALLY EXCLUSIVE.** A pass runs only while it holds the
+## segment's REAPER LOCK: `flock(LOCK_EX | LOCK_NB)` on the segment file. A pass
+## that cannot take it SKIPS — it stores nothing, not even its grace
+## observations, and says why in `ReclaimReport.skip`.
 ##
 ## Why a lock at all: steps 3 and 4 below are plain stores, not CASes. Without
 ## exclusion two reapers can both qualify one abandoned slot; reaper A frees it, a

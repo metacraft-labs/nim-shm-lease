@@ -1,16 +1,13 @@
 ## **Two reapers never run a pass at once, so neither wipes a live registration.**
 ## Built with `-d:shmLeaseScheduleHooks --threads:on`.
 ##
-## The defect (reprobuild-pm `issues/2026-11-29-two-shm-reapers-running-at-once-
-## wipe-a-live-clients-fresh-registration-and-request.md`): two `Reclaimer`s both
-## qualify one abandoned slot; reaper A frees it, live client C registers and
-## publishes there, and reaper B — paused after it qualified the slot — resumes
-## and does its plain clearing stores and its `rqFree` release-store over C. C
-## then believes it owns a pending request that no longer exists. The fix the
-## spec settles (reprobuild-pm `spec/RunQuota-Shared-Memory-Structures.md`
-## §"What a pass does, and why dying inside one costs nothing"): a pass runs only
-## under the segment's reaper lock, an exclusive `flock` the OS releases when its
-## holder dies, and a reaper that cannot take it skips the pass.
+## The defect: two `Reclaimer`s both qualify one abandoned slot; reaper A frees
+## it, live client C registers and publishes there, and reaper B — paused after
+## it qualified the slot — resumes and does its plain clearing stores and its
+## `rqFree` release-store over C. C then believes it owns a pending request that
+## no longer exists. The fix: a pass runs only under the segment's reaper lock,
+## an exclusive `flock` the OS releases when its holder dies, and a reaper that
+## cannot take it skips the pass.
 ##
 ## What each suite establishes:
 ##

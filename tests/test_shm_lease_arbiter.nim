@@ -831,8 +831,7 @@ suite "M5: a combine round is syscall-free":
 # M6 — THE ANTI-STARVATION POLICY: arrival order, and ONE reservation head.
 # ===========================================================================
 #
-# `RunQuota-Observation-Store.milestones.org` ** M6, and
-# `RunQuota-Shared-Memory-Transport.md` §"2. Policy is the actual obstacle".
+# Policy, not the claim, is the actual obstacle.
 #
 # The multi-process gate (`tests/test_shm_lease_starvation.nim`) proves the
 # END-TO-END property — an 8 GiB claim admitted within a bounded wait under a

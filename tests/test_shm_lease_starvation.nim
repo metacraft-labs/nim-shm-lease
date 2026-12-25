@@ -2,7 +2,7 @@
 ## small-claim storm runs continuously, and the same test against naive admission
 ## FAILS.
 ##
-## `RunQuota-Observation-Store.milestones.org` ** M6 :gate:
+## The gate, as the milestone states it:
 ##   "A large memory claim (e.g. 8 GiB) is admitted within a bounded, asserted
 ##    wait while small claims (512 MiB) arrive continuously for the duration. The
 ##    SAME test run against a naive CAS-loop admission MUST FAIL, and that failure

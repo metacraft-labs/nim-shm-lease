@@ -1,8 +1,7 @@
 ## M3 unit tests for the futex-class blocking wrapper (`shm_lease/waitword`).
 ##
-## `RunQuota-Observation-Store.milestones.org` * Introduction:
-##   "An invariant is proven only by a test that FAILS when the invariant is
-##    violated -- not by inspection."
+## An invariant is proven only by a test that FAILS when the invariant is
+## violated, not by inspection.
 ## So every claim below is paired with a control that makes the assertion move.
 ##
 ## MOCKS: none. The syscall counts come from the kernel (`task_info` /

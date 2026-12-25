@@ -1,7 +1,7 @@
 ## THE M4 GATE — the observation ring under real multi-process saturation, with a
 ## real non-polling consumer, at DELIBERATELY DIFFERING virtual bases.
 ##
-## `RunQuota-Observation-Store.milestones.org` ** M4 :gate:
+## The gate, as the milestone states it:
 ##   "Saturation test: producers append faster than the consumer drains; asserts
 ##    every record is either delivered intact or counted as a drop (delivered +
 ##    dropped == produced, no torn records), and that the producing process's wall

@@ -22,9 +22,7 @@ expressible as a patch at all once the words are in use.
 `tla/shm_lease_seqlock.tla` is **MV3**, and it does the same thing for the
 published aggregate table's per-entry seqlock **before M13b writes it**. It
 models a structure that does not live in this repo at all — the table is
-`runquotad`'s, specified in
-`reprobuild-specs/RunQuota-Shared-Memory-Structures.md` §"Structures Not Yet
-Built" and `RunQuota-Shared-Memory-Transport.md` §1b — and it is here because
+`runquotad`'s, in the runquota repository — and it is here because
 this is where the weak-memory tier is. **A seqlock is the sharpest case for
 modelling first**: its reader races the writer *by construction*, so "read the
 counter, read the payload, read the counter again" is a sketch rather than an

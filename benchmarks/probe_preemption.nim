@@ -5,7 +5,7 @@
 ## WHAT THIS IS, AND — MORE IMPORTANTLY — WHAT IT IS NOT
 ## ===========================================================================
 ##
-## `RunQuota-Observation-Store.milestones.org` ** M8 asks for THREE configurations
+## Milestone M8 asks for THREE configurations
 ## — the current socket daemon, shm flat-combining, and a hybrid — and a
 ## RECOMMENDATION over them. **THIS PROBE MEASURES EXACTLY ONE OF THE THREE**, the
 ## shm flat-combining arm, because the other two do not exist in this repo: the

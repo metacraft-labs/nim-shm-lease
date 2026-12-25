@@ -11,8 +11,7 @@
 ##
 ## So every creator calls `allocateBacking` between `ftruncate` and the
 ## mapping, and treats a non-zero result as "no segment", the same as any other
-## creation failure (reprobuild-pm `spec/RunQuota-Shared-Memory-Structures.md`,
-## "Conventions Every Segment Obeys", "Backing before mapping"). Segments are
+## creation failure: every segment is backed before it is mapped. Segments are
 ## sized once and never grown, so the check is needed exactly once, here.
 ##
 ## WHAT THIS DOES NOT COVER. On a file system that writes a new block for

@@ -17,11 +17,8 @@
 ## theoretical limit. Past it, the next epoch is 0: `repairSequence` refuses to
 ## record epoch 0, so `cseq` froze at 2^32 - 1, every later stamp compared
 ## `<=` it and counted as effective before any commit, and the raise pass
-## stopped fencing anything. `RunQuota-Shared-Memory-Structures.md`
-## §"The epoch never wraps" now states the rule these tests hold the code to.
-##
-## Recorded as reprobuild-pm
-## `issues/2026-11-12-32-bit-epochs-with-no-wraparound-rule-unadopted-arbiter.md`.
+## stopped fencing anything. The rule these tests hold the code to: the epoch
+## never wraps.
 ##
 ## FAST-FORWARDING, AND WHY IT IS NOT A MOCK. Reaching 2^32 by running rounds
 ## takes about eleven hours at the measured rate, so each test starts from

@@ -1,11 +1,8 @@
 ## `nim-shm-lease` **M5** — the FLAT-COMBINING ARBITER, with grant-then-wake.
 ##
-## Design authority: `reprobuild-specs/RunQuota-Shared-Memory-Transport.md`
-## §"3. Flat combining puts the policy in shared memory" and §"4. Structural crash
-## safety is where the real design work is"; layout in
-## `reprobuild-specs/RunQuota-Shared-Memory-Structures.md`; campaign milestone
-## `reprobuild-specs/RunQuota-Observation-Store.milestones.org` ** M5, whose gate
-## lives in `tests/test_shm_lease_arbiter_multiprocess.nim`.
+## Flat combining puts the admission policy in shared memory, and structural
+## crash safety is where the real design work is. The M5 gate lives in
+## `tests/test_shm_lease_arbiter_multiprocess.nim`.
 ##
 ## **THIS PROTOCOL WAS MODELLED BEFORE IT WAS WRITTEN.** `verification/tla/
 ## shm_lease_combine.tla` (MV2) is a TLA+ model of exactly this arbiter — role

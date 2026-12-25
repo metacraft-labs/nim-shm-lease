@@ -1,7 +1,7 @@
 ## A KERNEL-MAINTAINED syscall counter for this process, so SM-2 can be measured
 ## instead of argued.
 ##
-## `RunQuota-Observation-Store.milestones.org` SM-2: *"Zero syscalls when
+## Requirement SM-2: *"Zero syscalls when
 ## uncontended. The fast path performs an atomic operation and never enters the
 ## kernel. **Verified by syscall counting, not by reading code.**"* The emphasis is
 ## the campaign's, and it rules out the obvious cheap answer — a counter the

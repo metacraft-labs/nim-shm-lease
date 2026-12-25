@@ -3,11 +3,8 @@
 ##
 ## Sibling to [`nim-shm-queue`](../nim-shm-queue) and
 ## [`nim-shm-gset`](../nim-shm-gset), and the POC library of the RunQuota
-## Observation Store & Shared-Memory Transport campaign
-## (`reprobuild-specs/RunQuota-Observation-Store.milestones.org`). This module is
-## **M2**: the "easy part" of admission per
-## `reprobuild-specs/RunQuota-Shared-Memory-Transport.md` §"1. The fit check and
-## claim are the easy part".
+## Observation Store & Shared-Memory Transport campaign. This module is
+## **M2**: the fit check and the claim, which are the easy part of admission.
 ##
 ## WHY THIS IS NOT THE G-SET. The design spec rules `nim-shm-gset` out for
 ## admission on a structural ground: the G-Set's safety argument is that it has no
