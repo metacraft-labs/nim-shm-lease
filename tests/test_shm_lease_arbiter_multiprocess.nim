@@ -1,6 +1,6 @@
 ## THE M5 GATE — a multi-process flat-combining arbiter whose ROLE MIGRATES.
 ##
-## `RunQuota-Observation-Store.milestones.org` ** M5 :gate:
+## The gate, as the milestone states it:
 ##   "Multi-process test where the arbiter role migrates between client processes.
 ##    Asserts (a) wakes <= grants under a release that frees capacity for several
 ##    waiters, (b) no waiter ever re-checks-and-sleeps (no wake without a grant),
@@ -163,7 +163,7 @@ type
                      ## checks the ORDER as well as the outcomes — see `replay`.
 
   LoggedRound = object
-    epoch: uint32
+    epoch: uint64
     owner: uint16
     decisionCount: uint16
     heldMask: uint64
@@ -1283,9 +1283,9 @@ suite "M5 gate (c): packing is unchanged by making the arbiter migrate":
 
 suite "M5 gate has teeth: the reference CATCHES a broken fit test":
   test "a round blind to its own proposals diverges from the reference":
-    # `RunQuota-Observation-Store.milestones.org` * Introduction: "An invariant is
-    # proven only by a test that FAILS when the invariant is violated." The
-    # reference replay is the gate's clause (c), so it needs a run in which the
+    # An invariant is proven only by a test that FAILS when the invariant is
+    # violated. The reference replay is the gate's clause (c), so it needs a run
+    # in which the
     # arbiter is WRONG and the replay says so.
     #
     # The scenario is the same controlled one as clause (a) and the divergence is

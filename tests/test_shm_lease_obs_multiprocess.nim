@@ -1,7 +1,7 @@
 ## THE M4 GATE — the observation ring under real multi-process saturation, with a
 ## real non-polling consumer, at DELIBERATELY DIFFERING virtual bases.
 ##
-## `RunQuota-Observation-Store.milestones.org` ** M4 :gate:
+## The gate, as the milestone states it:
 ##   "Saturation test: producers append faster than the consumer drains; asserts
 ##    every record is either delivered intact or counted as a drop (delivered +
 ##    dropped == produced, no torn records), and that the producing process's wall
@@ -738,7 +738,7 @@ proc childMain(childId: int; role: ChildRole; path: string; wantBase: pointer;
     # The non-polling consumer, doing exactly what an idle daemon does. `parks`
     # counts KERNEL ENTRIES, so `parks == 1` means it slept once and returned once:
     # ZERO wakeups over the whole quiet window.
-    ring.registerConsumer()
+    doAssert ring.registerConsumer() == orrRegistered
     var parks = 0
     let rc = ring.awaitRecord(timeoutNs = windowNs * 8, parks = addr parks)
     rep.parks = uint64(parks)
@@ -762,7 +762,7 @@ proc childMain(childId: int; role: ChildRole; path: string; wantBase: pointer;
     # without draining and without re-parking, so the ring stays non-empty for the
     # rest of the parent's burst and the parent's syscall count is attributable to
     # the empty-to-non-empty transition and to nothing else.
-    ring.registerConsumer()
+    doAssert ring.registerConsumer() == orrRegistered
     var parks = 0
     let rc = ring.awaitRecord(timeoutNs = windowNs * 8, parks = addr parks)
     rep.parks = uint64(parks)
@@ -943,7 +943,7 @@ else:
     defer: cleanup(path)
     var ring = createObsRing(path, SatCapacity, RecLen)
     check ring.available
-    ring.registerConsumer()
+    check ring.registerConsumer() == orrRegistered
 
     # THE TORN-RECORD DETECTOR'S OWN CONTROL. "torn == 0" below is worth nothing
     # from a checker that cannot say no, so before using it: an intact record passes,

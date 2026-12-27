@@ -1,6 +1,6 @@
 ## THE M3 GATE — cross-process blocking at DELIBERATELY DIFFERING virtual bases.
 ##
-## `RunQuota-Observation-Store.milestones.org` ** M3 :gate:
+## The gate, as the milestone states it:
 ##   "Cross-process wake test at DIFFERING virtual bases on Linux and macOS: a
 ##    waiter blocks, a second process wakes it, the waiter observes the grant.
 ##    Asserts (a) zero syscalls on the uncontended fast path via strace/dtrace
@@ -612,7 +612,7 @@ else:
     seg.detach()
 
   test "D. the cross-process scope is load-bearing, not decorative":
-    # `RunQuota-Observation-Store.milestones.org` ** M3: shared futexes key on
+    # Milestone M3: shared futexes key on
     # inode + offset rather than the virtual address — "assert this rather than
     # assuming it". The assertion is that the PROCESS-LOCAL variant, on the same
     # word in the same shared mapping under the same schedule, is NOT woken.

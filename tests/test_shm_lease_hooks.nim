@@ -636,7 +636,7 @@ var
   gArbView: ArbiterView
   gStealerSlot: int
   gStealFired: bool
-  gStealEpoch: uint32
+  gStealEpoch: uint64
   gPubForged: bool
   gForgedSlot: int
   gForgedVal: uint32
@@ -646,7 +646,7 @@ proc stealAtCommitHook(p: SchedulePoint) {.gcsafe, raises: [].} =
     if p == slpBeforeCommitCas and not gStealFired:
       gStealFired = true
       var cur = gArbView.roleSnapshot()
-      gStealEpoch = roleEpoch(cur) + 1'u32
+      gStealEpoch = roleEpoch(cur) + 1'u64
       discard gArbView.casRoleWord(cur,
         roleWord(uint16(gStealerSlot), gStealEpoch, false))
 
@@ -694,7 +694,7 @@ suite "M5 deterministic interleavings: the role-transfer site":
     # sequence never advanced, and not one of its proposals is effective.
     check r.published == 0
     check r.wakes == 0
-    check a.view.combineSeq() == 0'u32
+    check a.view.combineSeq() == 0'u64
     check a.view.valueAt(0) == 0'u32
     check a.view.valueAt(1) == 0'u32
     check a.view.heldSum() == ResourceVec()
@@ -742,7 +742,7 @@ suite "M5 deterministic interleavings: the role-transfer site":
     setScheduleHook(nil)
 
     check gPubForged
-    check r.epoch == 1'u32
+    check r.epoch == 1'u64
     check r.grants == 1                  # the grant was DECIDED...
     check r.published == 0               # ...but this round did not deliver it...
     check r.wakes == 0                   # ...so it issued no wake for it either
@@ -829,8 +829,8 @@ suite "M5 recovery: a committed-but-unpublished answer":
     # THE STRANDED STATE, spelled out. The round COMMITTED — its entry is effective
     # and the sequence caught up — and the answer was never delivered.
     check ledgerDec(v.ledgerAt(0)) == ldGrant
-    check ledgerEpoch(v.ledgerAt(0)) == 1'u32
-    check v.combineSeq() == 1'u32        # committed: the entry IS effective
+    check ledgerEpoch(v.ledgerAt(0)) == 1'u64
+    check v.combineSeq() == 1'u64        # committed: the entry IS effective
     check v.valueAt(0) == 0'u32          # ...and the value word never moved
     check not v.answerArrived(0)
     check v.heldSum() == vec(5, 40, 5, 60)
@@ -866,7 +866,7 @@ suite "M5 recovery: a committed-but-unpublished answer":
     # and handed the role back uncommitted. `cseq` is still the dead combiner's
     # epoch, and `roundsCommitted` is zero.
     check a.stats.roundsCommitted == 0'u64
-    check v.combineSeq() == 1'u32
+    check v.combineSeq() == 1'u64
 
     # IDEMPOTENT: a further round republishes nothing and burns no epoch.
     let epochAfter = roleEpoch(v.roleSnapshot())
@@ -875,5 +875,5 @@ suite "M5 recovery: a committed-but-unpublished answer":
     check r2.published == 0
     check r2.wakes == 0
     check roleEpoch(v.roleSnapshot()) == epochAfter
-    check v.combineSeq() == 1'u32
+    check v.combineSeq() == 1'u64
     l.detach()

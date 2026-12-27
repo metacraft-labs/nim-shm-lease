@@ -11,9 +11,9 @@
 ## `-d:shmLeaseScheduleHooks` a test installs a callback that pauses / coordinates
 ## at a chosen point, which is how the campaign's later milestones drive a specific
 ## interleaving deterministically instead of chasing it as a flake
-## (`RunQuota-Observation-Store.milestones.org` M5/M7 both require this, and the
-## design spec lists "deterministic interleaving tests at every CAS, publish, and
-## role-transfer site" as a condition of adoption).
+## (milestones M5 and M7 both require this, and the design makes deterministic
+## interleaving tests at every CAS, publish and role-transfer site a condition
+## of adoption).
 ##
 ## The hook is a plain thread-local proc pointer, so it works for the in-process
 ## thread harness. It deliberately does NOT reach across a process boundary —

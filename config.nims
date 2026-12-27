@@ -1,14 +1,38 @@
+import std/os
+
 switch("path", "src")
 switch("threads", "on")
 
 # M4: the observation ring rides `nim-shm-queue`'s Layer 1 rather than growing a
-# second copy of the MPSC protocol, so the sibling checkout is on the path when it
-# is present (the workspace layout). Absent, only `shm_lease/obsring` fails to
-# compile; the rest of the library is unaffected. `shm_lease.nimble` and the
-# `Justfile` thread the same path -- the Justfile restates it because
-# `--skipParentCfg` suppresses this file.
-when system.dirExists("../nim-shm-queue/src"):
-  switch("path", "../nim-shm-queue/src")
+# second copy of the MPSC protocol. Its source tree is `$SHM_QUEUE_SRC` when that
+# is set, so a consumer or a CI lane can build against a nim-shm-queue revision of
+# its choosing (a read-only store path, a second checkout), and otherwise the
+# sibling checkout `../nim-shm-queue/src` when it is present (the workspace
+# layout). Absent, only `shm_lease/obsring` fails to compile; the rest of the
+# library is unaffected.
+#
+# A set `SHM_QUEUE_SRC` that does not name a nim-shm-queue source tree (no
+# `shm_queue/ring.nim` in it) stops every compile here. It never falls back to
+# the sibling: a build that quietly used another tree than the one asked for
+# would report on code nobody chose. A relative value is read from the checkout
+# root, as in the other three places that resolve it: `shm_lease.nimble`, the
+# `Justfile` (which restates it because `--skipParentCfg` suppresses this file)
+# and `tests/check-fence-shape.sh`. `tests/test_shm_queue_src.nim` checks all four.
+block shmQueueSrc:
+  # An empty value counts as unset, as `${SHM_QUEUE_SRC:-}` does in the script.
+  let fromEnv = getEnv("SHM_QUEUE_SRC")
+  if fromEnv.len == 0:
+    if system.dirExists(thisDir() & "/../nim-shm-queue/src"):
+      switch("path", "../nim-shm-queue/src")
+    break shmQueueSrc
+  let tree =
+    if os.isAbsolute(fromEnv): fromEnv
+    else: thisDir() & "/" & fromEnv
+  if not system.fileExists(tree & "/shm_queue/ring.nim"):
+    quit("config.nims: SHM_QUEUE_SRC='" & fromEnv & "' is not a nim-shm-queue source " &
+      "tree: there is no shm_queue/ring.nim under '" & tree & "'. Unset it " &
+      "to build against ../nim-shm-queue/src.", 1)
+  switch("path", tree)
 
 ## Worktree-local nimcache: every Nim compile inside this checkout keeps its
 ## intermediate files (its nimcache) INSIDE this checkout.

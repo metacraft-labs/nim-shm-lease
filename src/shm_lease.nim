@@ -3,11 +3,8 @@
 ##
 ## Sibling to [`nim-shm-queue`](../nim-shm-queue) and
 ## [`nim-shm-gset`](../nim-shm-gset), and the POC library of the RunQuota
-## Observation Store & Shared-Memory Transport campaign
-## (`reprobuild-specs/RunQuota-Observation-Store.milestones.org`). This module is
-## **M2**: the "easy part" of admission per
-## `reprobuild-specs/RunQuota-Shared-Memory-Transport.md` §"1. The fit check and
-## claim are the easy part".
+## Observation Store & Shared-Memory Transport campaign. This module is
+## **M2**: the fit check and the claim, which are the easy part of admission.
 ##
 ## WHY THIS IS NOT THE G-SET. The design spec rules `nim-shm-gset` out for
 ## admission on a structural ground: the G-Set's safety argument is that it has no
@@ -124,9 +121,15 @@ func align4k*(n: int): int {.inline.} = (n + 4095) and not 4095
 const
   ShmLeaseMagic* = 0x534C_4D48_53_00_01'u64
     ## "SHM LS" — identifies a shm_lease budget segment.
-  ShmLeaseFormatVersion* = 1'u32
+  ShmLeaseFormatVersion* = 2'u32
     ## Bumped on ANY change to the on-segment layout below. Attach fails loudly on
     ## a mismatch rather than reinterpreting foreign bytes.
+    ##
+    ## 2: the arbiter's epoch widened from 32 bits so it can never wrap — the
+    ## role word became `[epoch:0..46][ownerSlot:47..62][committed:63]` and a
+    ## ledger entry `[epoch:0..55][decision:56..63]`. No offset moved, but a
+    ## version-1 process would read the owner and the decision out of the wrong
+    ## bits, so the two must not share a segment.
   MaxBudgetWords* = 256
     ## Upper bound on budget records in one segment (machine + up to 255 pools).
     ## A bound exists so a corrupt header can never make an attacher compute a
@@ -218,11 +221,12 @@ func leaseSegmentSize*(budgetCount: int; requestSlots: int = 0): int {.inline.} 
   ## `requestSlots` M5 request slots.
   ##
   ## The request array is appended AFTER the budget records, and `requestSlots = 0`
-  ## reproduces M2's size exactly — so a segment created without an arbiter is
-  ## byte-for-byte the segment M2 created, and the format version does not move.
-  ## An M2-era segment read by an M5-aware process reports `LhOffRequestCount == 0`
-  ## and its arbiter view is simply unavailable, which is a graceful degrade rather
-  ## than a mismatch.
+  ## reproduces M2's size exactly — so a segment created without an arbiter has
+  ## M2's layout, and adding the request slots did not move the format version.
+  ## Such a segment reports `LhOffRequestCount == 0` and its arbiter view is simply
+  ## unavailable, which is a graceful degrade rather than a mismatch. (The version
+  ## did move later, to 2, when the arbiter epoch was widened; a segment written
+  ## by a version-1 process is refused at attach.)
   align4k(LeaseHeaderSize + budgetCount * BudgetRecordSize +
     requestSlots * RequestSlotSize)
 
@@ -255,6 +259,7 @@ func isGranted*(r: Reservation): bool {.inline.} = r.granted
 
 when shmLeaseSupported:
   import std/[os, posix, times]
+  import ./shm_lease/backing
 
   type
     ShmBase* = ptr UncheckedArray[byte]
@@ -389,6 +394,11 @@ when shmLeaseSupported:
     let tfd = open(tmp.cstring, O_RDWR or O_CREAT or O_EXCL, 0o600)
     if tfd < 0: return
     if ftruncate(tfd, Off(size)) != 0:
+      discard close(tfd); discard unlink(tmp.cstring); return
+    # Every block is allocated before the mapping exists, so a full file system
+    # (or one the user is over quota on) refuses here with an errno, rather than
+    # faulting the first store below with SIGBUS. See `backing.nim`.
+    if allocateBacking(tfd, size) != 0:
       discard close(tfd); discard unlink(tmp.cstring); return
     let base = mapFd(tfd, size, nil)
     if base.isNil:
@@ -792,6 +802,16 @@ when shmLeaseSupported:
     result.capacity = unpackVec(loadU64Relaxed(l.base,
       l.budgetOff(budgetIndex) + BrOffCapacity))
     result.boot = l.boot
+    # The reaper lock's file (M7, `shm_lease/reclaim`): the path, plus the
+    # identity of the file actually MAPPED, read from the descriptor it was
+    # mapped through rather than from the path, which may since name another
+    # file. If that read fails the path is left empty, and a reaper bound to
+    # this view skips its passes instead of running them without the lock.
+    var st: Stat
+    if l.fd >= 0 and fstat(l.fd, st) == 0:
+      result.segPath = l.path
+      result.segDev = uint64(st.st_dev)
+      result.segIno = uint64(st.st_ino)
     result.available = true
 
   proc arbiterClient*(l: ShmLease; slot: int;

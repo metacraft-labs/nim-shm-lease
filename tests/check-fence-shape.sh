@@ -98,6 +98,25 @@ case "$arch" in
     ;;
 esac
 
+# --- nim-shm-queue source tree ----------------------------------------------
+#
+# `$SHM_QUEUE_SRC` when it is set, `../nim-shm-queue/src` otherwise; a relative
+# value is read from the checkout root (this script runs there), and an empty one
+# counts as unset. A set value with
+# no `shm_queue/ring.nim` under it is refused here, before the tool checks, and
+# never replaced by the sibling. `config.nims` explains the rule.
+if [ -n "${SHM_QUEUE_SRC:-}" ]; then
+  shm_queue_src="$SHM_QUEUE_SRC"
+  if [ ! -f "$shm_queue_src/shm_queue/ring.nim" ]; then
+    echo "check-fence-shape.sh: FAIL: SHM_QUEUE_SRC='$SHM_QUEUE_SRC' is not a nim-shm-queue source tree:" \
+         "there is no shm_queue/ring.nim under it. Unset it to build against" \
+         "../nim-shm-queue/src." >&2
+    exit 1
+  fi
+else
+  shm_queue_src="../nim-shm-queue/src"
+fi
+
 # --- tools -------------------------------------------------------------------
 
 if ! command -v objdump >/dev/null 2>&1; then
@@ -106,7 +125,7 @@ fi
 
 nim_flags=(--skipParentCfg --skipUserCfg --hints:off --threads:on
             --warning:BareExcept:off --path:src --path:tests
-            --path:../nim-shm-queue/src)
+            --path:"$shm_queue_src")
 
 mkdir -p test-logs
 bin="test-logs/fence_shape_driver"

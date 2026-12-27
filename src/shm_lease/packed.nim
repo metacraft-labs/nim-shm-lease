@@ -3,9 +3,8 @@
 ## The whole point of this module is that a RunQuota reservation vector — CPU
 ## slots, memory, process count, IO weight — is made to fit in ONE 64-bit word,
 ## because then a claim is `read / test fit / CAS the decremented value / retry`
-## and admission needs no arbiter, no lock, and no IPC
-## (`reprobuild-specs/RunQuota-Shared-Memory-Transport.md` §"1. The fit check and
-## claim are the easy part").
+## and admission needs no arbiter, no lock, and no IPC: the fit check and the
+## claim are the easy part.
 ##
 ## PACKING — four 16-bit fields, little end first:
 ##

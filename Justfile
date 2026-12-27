@@ -1,8 +1,7 @@
 ## Justfile — nim-shm-lease.
 ##
-## Recipe taxonomy (per `codetracer-specs/Repo-Requirements.md`, matching the
-## sibling `nim-shm-queue`): top-level aggregates `build`, `test`, `lint`,
-## `format`/`fmt`, plus `bench` and `clean`.
+## Recipe taxonomy (matching the sibling `nim-shm-queue`): top-level aggregates
+## `build`, `test`, `lint`, `format`/`fmt`, plus `bench` and `clean`.
 ##
 ## `nimble test` runs the same three files, but only once the repo has at least one
 ## commit (nimble derives the package version from the VCS revision). This `just`
@@ -26,13 +25,25 @@ nim-flags := "--skipParentCfg --skipUserCfg --hints:off --threads:on --warning:B
 # recipe working directory (this file's directory).  Nim's default,
 # `~/.cache/nim/<module>_<d|r>`, is shared by every checkout on the machine.
 nimcache := ".nimcache"
-# `--path:../nim-shm-queue/src` is the M4 dependency: the observation ring rides
+# `shm-queue-src` is the M4 dependency: the observation ring rides
 # `nim-shm-queue`'s Layer 1 (ticket-CAS append, release-store publish,
 # single-consumer drain, atomic signalled drop counter) rather than growing a
-# second copy of the same MPSC protocol. The sibling checkout is the workspace
-# layout; `shm_lease.nimble` threads the same path when the directory exists, which
-# is the convention `nim-shm-queue` itself already uses for its vendored libs.
-src-paths := "--path:src --path:tests --path:../nim-shm-queue/src"
+# second copy of the same MPSC protocol. It is `$SHM_QUEUE_SRC` when that is set,
+# so a consumer or a CI lane can run these recipes against a nim-shm-queue tree of
+# its choosing, and the sibling checkout `../nim-shm-queue/src` (the workspace
+# layout) otherwise. A relative value is read from this file's directory, where
+# the recipes run. A set value with no `shm_queue/ring.nim` under it stops every
+# recipe before anything compiles, and never falls back to the sibling; an empty
+# value counts as unset.
+# `config.nims` explains the rule; `tests/test_shm_queue_src.nim` checks it here.
+shm-queue-src := if env("SHM_QUEUE_SRC", "") == "" {
+    "../nim-shm-queue/src"
+} else if path_exists(env("SHM_QUEUE_SRC") / "shm_queue/ring.nim") == "true" {
+    env("SHM_QUEUE_SRC")
+} else {
+    error("Justfile: SHM_QUEUE_SRC='" + env("SHM_QUEUE_SRC") + "' is not a nim-shm-queue source tree: there is no shm_queue/ring.nim under it. Unset it to build against ../nim-shm-queue/src.")
+}
+src-paths := "--path:src --path:tests --path:" + quote(shm-queue-src)
 
 # --- Default targets ---
 
@@ -80,12 +91,26 @@ build:
     nim c {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_kill_injection_d {{src-paths}} -d:shmLeaseScheduleHooks \
         -o:test-logs/test_shm_lease_kill_injection \
         tests/test_shm_lease_kill_injection.nim 2>&1 | tee -a test-logs/build.log
+    nim c {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_registration_suspend_d {{src-paths}} -d:shmLeaseScheduleHooks \
+        -o:test-logs/test_shm_lease_registration_suspend \
+        tests/test_shm_lease_registration_suspend.nim 2>&1 | tee -a test-logs/build.log
+    nim c {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_concurrent_reapers_d {{src-paths}} -d:shmLeaseScheduleHooks \
+        -o:test-logs/test_shm_lease_concurrent_reapers \
+        tests/test_shm_lease_concurrent_reapers.nim 2>&1 | tee -a test-logs/build.log
+    nim c {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_epoch_horizon_d {{src-paths}} -d:shmLeaseScheduleHooks \
+        -o:test-logs/test_shm_lease_epoch_horizon \
+        tests/test_shm_lease_epoch_horizon.nim 2>&1 | tee -a test-logs/build.log
+    nim c {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_full_filesystem_r {{src-paths}} -d:release \
+        -o:test-logs/test_shm_lease_full_filesystem \
+        tests/test_shm_lease_full_filesystem.nim 2>&1 | tee -a test-logs/build.log
 
 # Test: the whole suite. Deterministic — no flaky stress in `test`.
 test: test-unit test-integration test-waitword test-wait-integration \
       test-fence-shape test-obsring test-obs-integration test-arbiter \
       test-arbiter-integration test-starvation test-hooks test-reclaim \
-      test-kill-injection test-anchor
+      test-registration-suspend test-concurrent-reapers test-kill-injection test-epoch-horizon test-anchor test-full-filesystem \
+      test-release-once test-obs-bounded-park test-obs-single-consumer \
+      test-shm-queue-src
 
 # Unit: packed-budget arithmetic, fixed-claim-order enforcement, boot+pid+start-time
 # anchoring, over-release refusal, and the NEGATIVE controls proving the overcommit
@@ -113,6 +138,20 @@ test-anchor:
     mkdir -p test-logs
     nim c -r {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_anchor_d {{src-paths}} \
         tests/test_shm_lease_anchor.nim 2>&1 | tee test-logs/test-anchor.log
+
+# Every segment creator on a FULL file system reports the segment unavailable
+# instead of dying of SIGBUS on its first store through the mapping. Real
+# processes on a real 256 KiB tmpfs that a filler has taken every block of, in
+# a mount namespace of the test's own (`unshare --user --map-root-user
+# --mount --propagation slave`); the same tmpfs with room is the control. Linux
+# only, skipped elsewhere; a host without unprivileged namespaces FAILS rather
+# than skipping.
+test-full-filesystem:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p test-logs
+    nim c -r {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_full_filesystem_d {{src-paths}} \
+        tests/test_shm_lease_full_filesystem.nim 2>&1 | tee test-logs/test-full-filesystem.log
 
 # Integration: THE M2 GATE. N real processes claim/release multi-dimensional
 # reservations against one shared packed budget, each mapping the segment at a
@@ -162,7 +201,7 @@ test-wait-integration:
 # `fullFence()` from `waitword.nim` and all twenty-eight litmus verdicts still pass.
 # The person who would delete it is optimising `src/` and runs `just test`; this is
 # the tier that has to notice. It needs nothing `test` does not already need — the
-# Nim compiler and the platform's `objdump`.
+# Nim compiler and the platform's `objdump`, which `repro.nim` declares in `uses:`.
 #
 # It FAILS rather than degrading to green when it cannot read what it is checking
 # (symbol missing, unfamiliar codegen, unknown architecture); see the script header
@@ -174,6 +213,18 @@ test-fence-shape:
     set -euo pipefail
     mkdir -p test-logs
     tests/check-fence-shape.sh 2>&1 | tee test-logs/test-fence-shape.log
+
+# `SHM_QUEUE_SRC` chooses the nim-shm-queue tree that `config.nims`, this file,
+# the nimble task and the fence-shape script build against, and a value that
+# names no nim-shm-queue tree is refused rather than replaced by the sibling. A
+# poisoned copy of the tree proves which one was compiled; the header of
+# `tests/test_shm_queue_src.nim` lists the checks. It runs `just` itself.
+test-shm-queue-src:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p test-logs
+    nim c -r {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_queue_src_d {{src-paths}} \
+        tests/test_shm_queue_src.nim 2>&1 | tee test-logs/test-shm-queue-src.log
 
 # M4 unit: the observation ring. The segment format and its refusals, position
 # independence across two bases, OS-1 (publishing never blocks, never fails, needs
@@ -314,6 +365,68 @@ test-reclaim:
     nim c -r {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_reclaim_d {{src-paths}} \
         tests/test_shm_lease_reclaim.nim 2>&1 | tee test-logs/test-reclaim.log
 
+# A registrant STOPPED just after its slot claim (real SIGSTOP at the
+# `setSlotClaimHook` seam) for longer than the reclaim grace: today the reaper
+# frees its slot and a second client takes it, which the case pins as a strict
+# EXPECTED FAILURE (`tests/expected_failure.nim`: green while the defect stands,
+# red with UNEXPECTED PASS once it is fixed). The killed registrant is the
+# control. `-d:shmLeaseScheduleHooks` because the seam exists only there.
+test-registration-suspend:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p test-logs
+    nim c -r {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_registration_suspend_d {{src-paths}} -d:shmLeaseScheduleHooks \
+        tests/test_shm_lease_registration_suspend.nim 2>&1 | tee test-logs/test-registration-suspend.log
+
+# Two reapers never run a pass at once: a pass runs only under the segment's
+# reaper lock (`flock` on the segment file, opened per pass) and SKIPS when it
+# cannot take it. The issue's schedule -- reaper B paused inside its pass while
+# reaper A runs one and a live client registers -- must leave the client's
+# registration intact; the same schedule with `rmNoReaperLock` must wipe it (the
+# negative control). Also: a paused reaper in another process excludes, a
+# SIGKILLed one gives the lock up, and a replaced segment path skips.
+# `-d:shmLeaseScheduleHooks` because B is paused at a schedule hook.
+test-concurrent-reapers:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p test-logs
+    nim c -r {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_concurrent_reapers_d {{src-paths}} -d:shmLeaseScheduleHooks \
+        tests/test_shm_lease_concurrent_reapers.nim 2>&1 | tee test-logs/test-concurrent-reapers.log
+
+# A reservation gives its capacity back once, whatever aliases its handle: a
+# copy of a released `Reservation` released again must not credit the budget a
+# second time while another holder still holds capacity. A strict EXPECTED
+# FAILURE (`tests/expected_failure.nim`); the same-handle release is the control.
+test-release-once:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p test-logs
+    nim c -r {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_release_once_d {{src-paths}} \
+        tests/test_shm_lease_release_once.nim 2>&1 | tee test-logs/test-release-once.log
+
+# One consumer at a time: registration CLAIMS the consumer anchor. A second
+# live registration is refused and told so, a dead consumer is taken over, a
+# claimant caught mid-claim is judged by its own identity, and of many racing
+# claimants exactly one wins.
+test-obs-single-consumer:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p test-logs
+    nim c -r {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_obs_single_consumer_d {{src-paths}} \
+        tests/test_shm_lease_obs_single_consumer.nim 2>&1 | tee test-logs/test-obs-single-consumer.log
+
+# A consumer parked through `awaitRecord` with its default timeout recovers a
+# record whose signaller claimed the idle token and died before signalling: the
+# park is bounded and its expiry re-tests the ring. A strict EXPECTED FAILURE
+# (`tests/expected_failure.nim`) while the default park is unbounded; the live
+# signaller is the control.
+test-obs-bounded-park:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p test-logs
+    nim c -r {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_obs_bounded_park_d {{src-paths}} \
+        tests/test_shm_lease_obs_bounded_park.nim 2>&1 | tee test-logs/test-obs-bounded-park.log
+
 # THE M7 GATE: SIGKILL at EVERY schedule hook, including mid-combine while holding
 # the arbiter role. Loops over `SchedulePoint` itself — so a seam added later is
 # covered without editing this recipe — and for each one requires the victim to
@@ -327,6 +440,19 @@ test-kill-injection:
     nim c -r {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_kill_injection_d {{src-paths}} -d:shmLeaseScheduleHooks \
         tests/test_shm_lease_kill_injection.nim 2>&1 | \
         tee test-logs/test-kill-injection.log
+
+# The EPOCH HORIZON: the fence, the commit record and the answers keep working past
+# the 2^32 rounds a 32-bit epoch wrapped at, and at `EpochMax` the arbiter refuses
+# to mint another epoch instead of wrapping. Starts from the state that many
+# committed rounds leave and runs the real arbiter from there; one case pauses a
+# combiner at its commit CAS, hence `-d:shmLeaseScheduleHooks`.
+test-epoch-horizon:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p test-logs
+    nim c -r {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_epoch_horizon_d {{src-paths}} -d:shmLeaseScheduleHooks \
+        tests/test_shm_lease_epoch_horizon.nim 2>&1 | \
+        tee test-logs/test-epoch-horizon.log
 
 # Sanitizers over the in-process thread harness (the algorithm's memory ordering;
 # TSAN does NOT cross the process boundary, and it shadows by VIRTUAL address while
@@ -397,6 +523,11 @@ lint-nim:
     nim check {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_reclaim_check {{src-paths}} tests/test_shm_lease_reclaim.nim 2>&1 | tee -a test-logs/lint-nim.log
     nim check {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_kill_injection_check {{src-paths}} -d:shmLeaseScheduleHooks \
         tests/test_shm_lease_kill_injection.nim 2>&1 | tee -a test-logs/lint-nim.log
+    nim check {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_concurrent_reapers_check {{src-paths}} -d:shmLeaseScheduleHooks \
+        tests/test_shm_lease_concurrent_reapers.nim 2>&1 | tee -a test-logs/lint-nim.log
+    nim check {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_epoch_horizon_check {{src-paths}} -d:shmLeaseScheduleHooks \
+        tests/test_shm_lease_epoch_horizon.nim 2>&1 | tee -a test-logs/lint-nim.log
+    nim check {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_full_filesystem_check {{src-paths}} tests/test_shm_lease_full_filesystem.nim 2>&1 | tee -a test-logs/lint-nim.log
     nim check {{nim-flags}} --nimcache:{{nimcache}}/tests/fence_shape_driver_check {{src-paths}} tests/fence_shape_driver.nim 2>&1 | tee -a test-logs/lint-nim.log
     nim check {{nim-flags}} --nimcache:{{nimcache}}/benchmarks/bench_wait_check {{src-paths}} benchmarks/bench_wait.nim 2>&1 | tee -a test-logs/lint-nim.log
     nim check {{nim-flags}} --nimcache:{{nimcache}}/benchmarks/bench_obsring_check {{src-paths}} benchmarks/bench_obsring.nim 2>&1 | tee -a test-logs/lint-nim.log

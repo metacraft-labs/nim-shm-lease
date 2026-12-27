@@ -7,13 +7,12 @@ CPU slots, coarse memory units, process count and IO weight packed into **one
 Sibling to [`nim-shm-queue`](../nim-shm-queue) (MPSC ring) and
 [`nim-shm-gset`](../nim-shm-gset) (grow-only set) — and, since M4, a **consumer** of
 `nim-shm-queue`: the observation ring rides its Layer 1 rather than growing a second
-copy of the same MPSC protocol, so the sibling checkout must be present to build
-`shm_lease/obsring` (`config.nims`, the `Justfile` and the nimble task each thread
-`--path:../nim-shm-queue/src` when the directory exists). This is the POC library of the
-_RunQuota Observation Store & Shared-Memory Transport_ campaign —
-`reprobuild-specs/RunQuota-Observation-Store.milestones.org`, phase 1 — and its
-design authority is
-`reprobuild-specs/RunQuota-Shared-Memory-Transport.md`.
+copy of the same MPSC protocol, so a nim-shm-queue source tree must be present to build
+`shm_lease/obsring`. `config.nims`, the `Justfile`, the nimble task and
+`tests/check-fence-shape.sh` each put `$SHM_QUEUE_SRC` on the path when it is set,
+and `../nim-shm-queue/src` otherwise; a set `SHM_QUEUE_SRC` without
+`shm_queue/ring.nim` under it is refused, never replaced by the sibling. This is the POC library of the
+_RunQuota Observation Store & Shared-Memory Transport_ campaign, phase 1.
 
 ## Status: M2 + M3 + M4 + M5 + M6 + M7
 
@@ -166,9 +165,9 @@ it on every platform with real processes.
 | macOS    | pid 1's start time | `sysctl(KERN_PROC_PID)` → `kp_proc.p_starttime` | `kill(pid, 0)`; `EPERM` is existence |
 | Windows  | kernel boot time minus its clock-step bias (`NtQuerySystemInformation(SystemTimeOfDayInformation)`) -- NOT "now minus `GetTickCount64()`", which moves between calls | `GetProcessTimes` creation time | `OpenProcess` + a zero-timeout wait: a process object outlives its process while a handle is held, so a successful open is not proof of life |
 
-The Windows choices, and why the first differs from the design table it
-replaced, are recorded in `reprobuild-specs/RunQuota-Shared-Memory-Structures.md`
-§"Implemented on Windows (added 2026-09-25)". `pageSize()` and the new
+The Windows row gives each choice with its reason; the boot id differs from
+the design it replaced because "now minus `GetTickCount64()`" moves between
+calls. `pageSize()` and the new
 `allocationGranularity()` (the alignment a chosen mapping base needs: 64 KiB on
 Windows, the page size elsewhere) are asked of the system on Windows too.
 
@@ -195,7 +194,7 @@ prefault (blocks and times out cleanly). Reproduced on Darwin 25.5 / arm64.
 
 ### The observation ring (M4)
 
-A **third**, independent segment (format version 1), so a ring-format change cannot
+A **third**, independent segment (format version 2), so a ring-format change cannot
 destabilise admission. It rides [`nim-shm-queue`](../nim-shm-queue)'s Layer 1
 through its `EmbeddedRing` view — ticket-CAS append, release-store publish,
 single-consumer drain, atomic **signalled** drop counter — rather than growing a
@@ -216,7 +215,10 @@ The rules it enforces, each measured rather than asserted:
   advisory record inverts the priority the component exists to enforce.
 - **Publishing adds no round trip.** No reply, no acknowledgement, no handle.
 - **Drops are counted and SURFACED.** `windowCompleteness` turns the counter into a
-  verdict, so a truncated window can never be recorded as complete.
+  verdict, so a truncated window can never be recorded as complete. It speaks for
+  what reached the ring: a record refused as `oprOversize` (longer than
+  `maxRecordLen`, a caller fault) leaves the ring unchanged and is not counted
+  there, so the publisher that got that result marks its own capture incomplete.
 - **The consumer never polls.** `awaitRecord` parks on the wait word; a quiet ring
   costs zero wakeups.
 - **Producers signal only on the empty-to-non-empty transition** — and exactly ONE
@@ -224,6 +226,18 @@ The rules it enforces, each measured rather than asserted:
   sleeps and a producer must CAS that token from 1 to 0 to be the signaller. A
   producer's own `tail - head` snapshot would be a lost wakeup: the consumer can
   drain and park in the window between the snapshot and the append.
+- **One consumer at a time.** The drain is single-consumer, so `registerConsumer`
+  CLAIMS the consumer anchor (boot id, pid, start time) by CAS and never
+  overwrites it: while the anchor names a live consumer it returns
+  `orrRefusedLive` and changes nothing, and only a consumer shown dead (another
+  boot, a gone pid, or a reused one) is taken over. A claimant caught between
+  winning the claim and publishing its anchor is judged by its own pid and
+  start-time bits, carried in the claim marker, so it is never mistaken for the
+  dead consumer it replaces. The published claim word keeps those start-time
+  bits beside the pid, so a takeover CAS cannot land on a new process that
+  reused the dead consumer's pid. `deregisterConsumer` clears only the caller's own
+  anchor. `just test-obs-single-consumer` covers each case, including eight
+  claimants racing for the same anchor.
 
 **The ring is usable with no daemon attached.** `publish` never consults consumer
 liveness — that would put a `kill(2)` probe on the hot path — so with nobody
@@ -266,6 +280,23 @@ wake predicate must be the same predicate_ — both are the **value word**, sinc
 testing the ledger or the payload deadlocks the model — and a combine round must be
 bounded, allocation-free and syscall-free, which is measured at **zero syscalls**
 against a forced-syscall control.
+
+**The epoch never wraps.** The fence and the commit record both rest on the epoch
+only ever increasing: an entry is effective iff its stamp is `<= cseq`, and the
+raise pass restamps every entry below the new epoch. The epoch is therefore 47 bits
+in the role word (`[epoch:0..46][ownerSlot:47..62][committed:63]`, ledger entries
+`[epoch:0..55][decision:56..63]`, lease format version 2), which lasts about 4.4
+years of a segment's life at a sustained 10^6 acquisitions per second. At
+`EpochMax` `tryCombine` returns `cbEpochExhausted` instead of minting another: the
+arbiter stops admitting on that segment, held grants can still be released, and the
+segment must be recreated. It used to be 32 bits, which the measured 78–111k
+grants/s exhausts in hours to days; past the wrap `cseq` froze, every later stamp
+counted as effective before it was committed, and the raise pass stopped fencing.
+The waiter's wait word is still 32 bits (a futex waits on 32 bits), so it carries
+the epoch's low half, and a round does not answer a request at an epoch whose low
+half equals the value its waiter parked on — the next round's does.
+`tests/test_shm_lease_epoch_horizon.nim` drives all of this through the real
+arbiter.
 
 M3's `publishGrant` carried a documented precondition — _at most one outstanding
 grant per slot_ — that it could not enforce. M5 satisfies it **by construction**:
@@ -348,6 +379,19 @@ the anchor _is_ the safety, and an early fire costs an overcommit. That is why
 epoch" — is now a monotone change counter of reclaimed slots, so "has anything been
 reclaimed since I last looked" is decidable by a reader that never saw the pass. No
 offset moved, no field changed size, and the format version did not move.
+
+**Two reapers never run a pass at once.** A pass clears a slot with plain stores, so
+without exclusion a reaper paused after qualifying a slot could resume and clear it
+after another reaper had freed it and a live client had registered there. A pass
+therefore runs only under the segment's _reaper lock_: `flock(LOCK_EX | LOCK_NB)` on
+a descriptor the pass opens on the segment file and closes when it ends. The OS
+releases it when its holder dies, a paused holder keeps it, and two reapers in one
+process exclude each other because each holds its own open (`fcntl` record locks are
+per process and would not). The pass first checks that the file it opened is the
+file it has mapped (device and inode). A pass that cannot take the lock, cannot open
+the file, or finds a different file **skips**: it stores nothing, records no grace
+observation, and says why in `ReclaimReport.skip`. `rmNoReaperLock` is the negative
+control, and `tests/test_shm_lease_concurrent_reapers.nim` drives the interleaving.
 
 **Reclamation deliberately does not write the role word.** A dead role holder is
 recovered by the steal detector, which is modelled, epoch-fenced and already proven
@@ -463,9 +507,8 @@ completed un-stolen — 65× the timeout**. Lowering the default will therefore 
 straightforwardly help. The anchor half is unaffected, since it needs one probe
 rather than two observations.
 
-Full write-up, including the load model, the host caveats and the threats to
-validity: `reprobuild-specs/RunQuota-Shm-Preemption-Study.md`. Harness:
-`benchmarks/probe_preemption.nim`.
+Harness: `benchmarks/probe_preemption.nim`; its header states what it
+measures and what it does not.
 
 ## API sketch
 
@@ -487,12 +530,22 @@ of csGranted: discard        # ... run the action ...
 of csRefused: discard        # run something else instead (SM-8)
 else: discard                # unavailable / invalid — degrade
 
-discard c.release(r)         # exact inverse; over-release is REFUSED, not silent
+discard c.release(r)         # exact inverse, once: the handle is consumed
 
 # Observability + the invariant.
 echo c.remainingVec(MachineBudgetIndex), " of ", c.capacityVec(MachineBudgetIndex)
 doAssert c.noOvercommitAnywhere()
 ```
+
+**A reservation is released exactly once.** A `Reservation` is the only handle to
+the capacity it names, and it cannot be copied (`=copy` is a compile error), so no
+second handle to the same capacity can exist; `release` consumes it, and a release
+of a consumed handle is refused and changes nothing. This is what keeps a double
+release from crediting a budget word twice while other holders still have capacity
+out — a state `noOvercommit` cannot see, because the word stays at or below its
+capacity. `releaseVec` gives back a vector with no handle: it is the reclaimer's
+path for capacity whose holder is gone, and its caller owns the guarantee that no
+live handle still names that capacity.
 
 Blocking (M3) lives in its own segment of per-waiter slots — a shared wait word
 would reintroduce the thundering herd by construction:
@@ -515,7 +568,9 @@ discard w.publishGrant(mySlot, grantValue)
 
 # DAEMON: create the ring, register, then drain WITHOUT polling.
 var ring = createObsRing("/tmp/runquota.obs", capacity = 4096, maxRecordLen = 256)
-ring.registerConsumer()
+# Registration CLAIMS the consumer anchor: one consumer at a time.
+if ring.registerConsumer() == orrRefusedLive:
+  quit "another live consumer already drains this ring"
 var buf: array[256, byte]
 var n = 0
 while running:
@@ -526,13 +581,14 @@ while running:
 # CLIENT: one append, no reply, no way to fail the execution being observed.
 var client = attachObsRing("/tmp/runquota.obs")
 let before = client.droppedCount()
+var refused = false
 case client.publish(record)          # never blocks, never fsyncs
 of oprPublished: discard
-of oprDropped:   discard             # counted, and surfaced below
-of oprOversize, oprUnavailable: discard
+of oprDropped:   discard             # counted in the ring, and surfaced below
+of oprOversize, oprUnavailable: refused = true   # never reached the ring: not counted there
 
 # ...and the window can never be presented as complete if it lost anything.
-if client.windowCompleteness(before) == ccTruncated:
+if refused or client.windowCompleteness(before) == ccTruncated:
   markCaptureIncomplete()
 
 # --- M5: the flat-combining arbiter -------------------------------------------
@@ -568,6 +624,8 @@ doAssert c.releaseGrant()              # one CAS; the next round redistributes i
 # OCCUPIED slot; live holders are counted and left alone.
 var reaper = newReclaimer(lease.arbiterView())
 let rep = reaper.reclaimPass()
+if rep.skip != rsRan:
+  echo "pass skipped: ", rep.skip   # rsLockBusy: another reaper is running one
 echo rep.reclaimed, " slots reclaimed, ", rep.freed, " capacity returned"
 for i in 0 ..< view.slotCount:
   if rep.action[i] == saReclaimed:
@@ -648,7 +706,7 @@ base**, and asserts:
 
 1. **No overcommit ever observed** — N+1 independent observers sample every budget
    word and assert `remaining[d] <= capacity[d]`, which catches an under-flowing
-   claim and an over-release alike. Three anti-vacuity assertions (refusals
+   claim and an over-release that lifts a word past its capacity. Three anti-vacuity assertions (refusals
    non-zero, CAS retries non-zero, minimum observed CPU remaining ≤ 1) rule out "no
    overcommit because nothing was ever tight", and a **negative control** re-runs
    the same harness with the fit test removed and requires the checker to fire.
