@@ -6,10 +6,11 @@
 ## specific interleaving can be driven on purpose. Every assertion below is over the
 ## real segment, the real atomics, and the real `rename`.
 ##
-## Why this file exists at all: the design spec makes "deterministic interleaving
-## tests at every CAS, publish, and role-transfer site" a condition of adopting
-## shared-memory admission, and the campaign's M5/M7 gates need the seams to already
-## be there. Landing them in M2, with tests that use them, is what keeps them from
+## Why this file exists at all: deterministic interleaving tests at every CAS,
+## publish, and role-transfer site are a condition of adopting shared-memory
+## admission, and the arbiter and kill-injection gates need the seams to already
+## be there. Landing them with the packed-budget claim, with tests that use them,
+## is what keeps them from
 ## becoming a retrofit onto a structure whose operations are not individually
 ## recoverable.
 ##
@@ -67,8 +68,8 @@ suite "schedule-hook coverage at every CAS and publish site":
     # A two-word claim refused on the pool word: rollback CAS on the machine word.
     check l.claim(vec(2, 2, 2, 2), r, poolIndex = 0) == csRefused
 
-    # --- M3: the wait/wake seams -------------------------------------------
-    # The design spec asks for deterministic interleaving tests at every CAS,
+    # --- cross-process waiting: the wait/wake seams -----------------------
+    # Deterministic interleaving tests are required at every CAS,
     # publish AND wait/wake site, so the blocking wrapper's seams are exercised in
     # the same cycle: a slow-path wait (register, re-check, park, return), a
     # publish, and a forced wake syscall.
@@ -86,11 +87,11 @@ suite "schedule-hook coverage at every CAS and publish site":
     discard wakeRaw(ws.base, woff)                   # forced: the wake syscall seam
     ws.detach()
 
-    # --- M4: the observation ring's seams ----------------------------------
+    # --- the observation ring's seams ------------------------------------
     # The append, the signal decision, the consumer's publication of its idle token
     # and its decision to sleep. The ring's own ticket CAS and release-store publish
     # live in `nim-shm-queue` and carry that library's seams; these are the four
-    # this milestone added on top, and each is where a lost wakeup would live.
+    # the observation ring added on top, and each is where a lost wakeup would live.
     let opath = freshPath("coverage-obs")
     defer: cleanup(opath)
     var obs = createObsRing(opath, 8, 32)
@@ -106,9 +107,9 @@ suite "schedule-hook coverage at every CAS and publish site":
     check obs.awaitRecord(timeoutNs = 5_000_000'i64) == owrTimedOut
     obs.detach()
 
-    # --- M5: the arbiter's CAS, publish AND ROLE-TRANSFER seams -------------
-    # The role transfer is the site the design spec names that the earlier
-    # milestones had nothing to intercept. One full round reaches all of them: the
+    # --- the arbiter's CAS, publish AND ROLE-TRANSFER seams ----------------
+    # The role transfer is the one required seam site that nothing before the
+    # arbiter had to intercept. One full round reaches all of them: the
     # acquisition CAS (before + after), the ledger CASes of the raise and scan
     # passes, the commit CAS inside the role word, the sequence advance, the budget
     # recompute, the grant publication and the role release.
@@ -125,7 +126,7 @@ suite "schedule-hook coverage at every CAS and publish site":
     check ac.releaseGrant()              # the ledger CAS of a release
     al.detach()
 
-    # --- M7: reclamation's two seams ---------------------------------------
+    # --- reclamation's two seams -----------------------------------------
     # The reaper has one CAS (a dead owner's grant handed back) and one counter
     # bump (the reclamation epoch), and a death between them leaves a DIFFERENT
     # half-state from a death before the CAS — which is why they are two seams.
@@ -371,7 +372,7 @@ suite "deterministic CAS races":
     l.detach()
 
 
-# --- M3: the compare-and-park window, driven deterministically ---------------
+# --- cross-process waiting: the compare-and-park window, driven deterministically
 #
 # `waitOn`'s slow path is: register as a waiter, RE-CHECK the value, then park.
 # It is worth being exact about which step buys what, because the two are easy to
@@ -412,7 +413,7 @@ proc waiterHookThread(unused: int) {.thread.} =
     setScheduleHook(nil)
     ws.detach()
 
-suite "M3 deterministic interleavings: publish vs park":
+suite "wait word deterministic interleavings: publish vs park":
   test "a publish landing just before the park is caught by the kernel's compare":
     let path = freshPath("cmppark")
     defer: cleanup(path)
@@ -466,8 +467,8 @@ suite "M3 deterministic interleavings: publish vs park":
   test "a publish before the re-check costs no syscall at all":
     # The syscall-avoidance half: paused between registering and re-checking, a
     # waiter that finds the value already changed returns WITHOUT parking. This is
-    # SM-2's fast path reached from the slow path's own window, and the park count
-    # is what proves the kernel was never entered.
+    # the zero-syscall fast path reached from the slow path's own window, and
+    # the park count is what proves the kernel was never entered.
     let path = freshPath("recheck")
     defer: cleanup(path)
     var ws = createWaitSegment(path, 4)
@@ -482,7 +483,8 @@ suite "M3 deterministic interleavings: publish vs park":
     check ws.slotWaiters(0) == 1'u32
     # A wake issued here reports `wkNobodyParked`: the syscall WAS made and found
     # nobody in the kernel. That is a different outcome from the syscall-free
-    # `wkNoWaiters`, and keeping them distinct is what lets SM-2 be stated exactly.
+    # `wkNoWaiters`, and keeping them distinct is what lets the zero-syscall
+    # fast path be stated exactly.
     check ws.publishGrant(0, 0xFEED'u64) == wkNobodyParked
     gRelease.store(1)
     joinThread(t)
@@ -493,7 +495,7 @@ suite "M3 deterministic interleavings: publish vs park":
     ws.detach()
 
 # ---------------------------------------------------------------------------
-# M4: the observation ring's signalling window
+# The observation ring's signalling window
 # ---------------------------------------------------------------------------
 #
 # The two interleavings the empty-to-non-empty rule stands or falls on. Both are
@@ -521,7 +523,7 @@ proc obsConsumerHookThread(unused: int) {.thread.} =
     gObsRc = ord(rc)
     ring.detach()
 
-suite "M4 deterministic interleavings: an append vs the consumer's park":
+suite "observation ring deterministic interleavings: an append vs the consumer's park":
 
   test "an append landing between the empty check and the idle token is NOT slept through":
     # THE LOST WAKEUP A NAIVE PRODUCER WOULD HAVE. The consumer has already observed
@@ -614,12 +616,12 @@ suite "M4 deterministic interleavings: an append vs the consumer's park":
     ring.detach()
 
 # ===========================================================================
-# M5 deterministic interleavings: the ROLE-TRANSFER site.
+# Arbiter deterministic interleavings: the ROLE-TRANSFER site.
 # ===========================================================================
 #
-# The design spec's condition of adoption names "every CAS, publish, AND
-# ROLE-TRANSFER site", and the role transfer is the one the earlier milestones had
-# nothing to intercept. What these tests drive is the interleaving MV2 says a
+# The condition of adoption names every CAS, publish, AND ROLE-TRANSFER site, and
+# the role transfer is the one nothing before the arbiter had to intercept. What
+# these tests drive is the interleaving the combiner model shows a
 # kill-injection suite CANNOT reach — the FALSE-POSITIVE STEAL: a combiner
 # descheduled at its commit point, stolen from while it is not running, and then
 # RESUMED onto a round it no longer owns. Every step it then takes is a real step
@@ -662,7 +664,7 @@ proc forgePublishHook(p: SchedulePoint) {.gcsafe, raises: [].} =
         gArbView.slotOffset(gForgedSlot) + RqOffValue])
       vp[] = gForgedVal
 
-suite "M5 deterministic interleavings: the role-transfer site":
+suite "arbiter deterministic interleavings: the role-transfer site":
   test "a combiner stolen from AT ITS COMMIT cannot commit, and leaves no trace":
     # `verification/tla/shm_lease_combine_unfenced_MC.cfg` violates `NeverBoth` on
     # a 13-state trace when the commit lands in a word the steal did not touch.
@@ -753,17 +755,17 @@ suite "M5 deterministic interleavings: the role-transfer site":
     l.detach()
 
 # ===========================================================================
-# M5 recovery: a combiner that dies BETWEEN THE COMMIT AND THE PUBLISH.
+# Arbiter recovery: a combiner that dies BETWEEN THE COMMIT AND THE PUBLISH.
 # ===========================================================================
 #
 # THIS IS A REGRESSION TEST FOR A DEADLOCK THE ADMISSION GATES INTRODUCED, and it
-# is the one window the earlier M5 tests do not cover. `tryCombine` steps 5..8 are
-# `commit CAS`, `repairSequence`, `refreshBudgetCache`, `publish loop`. A combiner
-# that dies anywhere in that window leaves slot `j` with an EFFECTIVE `[e, ldGrant]`
-# entry, `cseq == e`, state `rqPending`, and its value word NEVER MOVED. A later
-# round's publish loop is the DESIGNED recovery — that is the whole reason
-# constraint 3 puts the epoch in the published value ("a stealer republishing a
-# dead combiner's answer writes the same word twice").
+# is the one window the earlier arbiter tests do not cover. `tryCombine` steps
+# 5..8 are `commit CAS`, `repairSequence`, `refreshBudgetCache`, `publish loop`.
+# A combiner that dies anywhere in that window leaves slot `j` with an EFFECTIVE
+# `[e, ldGrant]` entry, `cseq == e`, state `rqPending`, and its value word NEVER
+# MOVED. A later round's publish loop is the DESIGNED recovery — that is the
+# whole reason constraint 3 puts the epoch in the published value ("a stealer
+# republishing a dead combiner's answer writes the same word twice").
 #
 # Two gates added to bound empty rounds each blocked that recovery on its own:
 #   * `decidableWork` counted slot `j`'s OWN grant into `held`, so the pending
@@ -775,7 +777,7 @@ suite "M5 deterministic interleavings: the role-transfer site":
 # 199 rounds, `cbNoWork` every time, the answer never delivered.
 #
 # The `slpBeforeGrantPublish` seam makes the crash EXACT rather than stochastic —
-# no kill-injection harness (M7) is needed, because the child dies at a named
+# no kill-injection harness is needed, because the child dies at a named
 # program point rather than at a sampled instant.
 
 proc cExit(code: cint) {.importc: "_exit", header: "<unistd.h>", noreturn.}
@@ -790,7 +792,7 @@ proc dieAtGrantPublishHook(p: SchedulePoint) {.gcsafe, raises: [].} =
       # can.
       cExit(0)
 
-suite "M5 recovery: a committed-but-unpublished answer":
+suite "arbiter recovery: a committed-but-unpublished answer":
   test "a combiner killed between the commit and the publish is recovered from":
     let path = freshPath("m5strand")
     defer: cleanup(path)

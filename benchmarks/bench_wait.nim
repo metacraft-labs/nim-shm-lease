@@ -1,17 +1,19 @@
-## Cost of the M3 blocking wrapper's FAST PATHS, and of a real park/unpark.
+## Cost of the cross-process blocking wrapper's FAST PATHS, and of a real
+## park/unpark.
 ##
 ## Scope note, same as `bench_claim.nim`: this is the POC's own self-contained
 ## measurement. The comparison that decides anything — a shared-memory wait against
 ## the socket round trip it would replace, as a fraction of real build wall time —
-## is campaign M1 (baseline) and M8 (verdict), both of which need a real
-## `repro build` and a real RunQuota daemon. Nothing here is a verdict.
+## needs a socket-daemon baseline and the preemption study's full comparison, both
+## of which need a real `repro build` and a real RunQuota daemon. Nothing here is a
+## verdict.
 ##
 ## What it measures, and why each number is the one that matters:
 ##
 ##   1. UNCONTENDED WAIT — the word already differs, so the waiter returns after a
-##      single atomic load. This is the path SM-2 is about, and the number to
-##      compare against a syscall (~hundreds of ns) and against a socket round trip
-##      (~tens of microseconds).
+##      single atomic load. This is the path that must make no system call, and
+##      the number to compare against a syscall (~hundreds of ns) and against a
+##      socket round trip (~tens of microseconds).
 ##   2. UNCONTENDED WAKE — nobody is parked, so the waker returns after a single
 ##      atomic load. The point of measuring it separately is that this is the case a
 ##      naive implementation gets wrong: an unconditional wake syscall costs a full
@@ -60,7 +62,7 @@ proc responder(p: pointer) {.thread.} =
     discard gCtx.seg[].publishGrant(1, 0'u64)
 
 when isMainModule:
-  echo "nim-shm-lease M3 wait-word benchmark"
+  echo "nim-shm-lease wait-word benchmark"
   echo "  backend        : ", WaitWordBackend
   echo "  available      : ", waitWordAvailable()
   echo "  page size      : ", pageSize()

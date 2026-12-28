@@ -1,17 +1,19 @@
-## Cost of ONE OBSERVATION, on every path the M4 ring has.
+## Cost of ONE OBSERVATION, on every path the observation ring has.
 ##
 ## Scope note, the same one `bench_claim.nim` and `bench_wait.nim` carry: this is
 ## the POC's own self-contained measurement. The comparison that decides anything —
 ## the per-execution observation cost against the socket completion report it would
-## replace, as a fraction of real build wall time — is campaign M1 (baseline) and M8
-## (verdict), both of which need a real `repro build` and a real RunQuota daemon.
+## replace, as a fraction of real build wall time — needs a socket-daemon baseline
+## and the preemption study's full comparison, both of which need a real
+## `repro build` and a real RunQuota daemon.
 ## Nothing here is a verdict.
 ##
 ## What it measures, and why each number is the one that matters:
 ##
-##   1. APPEND, ring not full — the hot path OS-1 is about: a ticket CAS, a memcpy,
-##      a release store, a seq-cst fence and a 32-bit load. This is the number that
-##      has to be small enough that capture-on-by-default is defensible.
+##   1. APPEND, ring not full — the hot path that must never block, fsync or fail
+##      a run: a ticket CAS, a memcpy, a release store, a seq-cst fence and a
+##      32-bit load. This is the number that has to be small enough that
+##      capture-on-by-default is defensible.
 ##   2. APPEND, ring FULL — the DROP path. It must be no more expensive than (1):
 ##      the whole point of dropping rather than blocking is that back-pressure never
 ##      reaches the process being observed. A happy-path benchmark never measures
@@ -22,7 +24,8 @@
 ##      on every append that is NOT a transition.
 ##   4. DRAIN — the consumer side, for completeness.
 ##   5. ONE-WAY WRITE and SOCKET ROUND TRIP — the same observation delivered by the
-##      cheapest IPC there is, and by the request/reply the transport spec forbids.
+##      cheapest IPC there is, and by a request/reply, which the transport must
+##      never require of a producer (a producer never waits for an answer).
 ##      Both are LOWER BOUNDS on a socket completion report (no daemon work, no
 ##      scheduling latency), so the ratios understate what the ring saves.
 ##

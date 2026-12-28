@@ -2,9 +2,10 @@
 ##
 ## Its only job is to force `wakeAll` and `wakeOne` into a linked, optimised
 ## binary so their MACHINE CODE can be inspected. `wakeOne` in particular is
-## dead-stripped out of every other binary in this repo, because nothing in the
-## tree calls it yet (M5 will), so a shape check run against `test_shm_lease_waitword`
-## would silently check one of the two procs and report a pass for both.
+## dead-stripped out of every binary that does not call it (only the arbiter
+## does), so a shape check run against
+## `test_shm_lease_waitword` would silently check one of the two procs and
+## report a pass for both.
 ##
 ## It also RUNS, rather than merely linking: both calls take the syscall-free fast
 ## path (`waiters == 0`), so a driver that stopped exercising the very path the

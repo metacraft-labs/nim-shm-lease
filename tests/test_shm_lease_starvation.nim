@@ -1,26 +1,24 @@
-## THE M6 GATE — a large memory claim is admitted within a BOUNDED wait while a
-## small-claim storm runs continuously, and the same test against naive admission
-## FAILS.
+## THE ANTI-STARVATION GATE — a large memory claim is admitted within a BOUNDED
+## wait while a small-claim storm runs continuously, and the same test against
+## naive admission FAILS.
 ##
-## The gate, as the milestone states it:
-##   "A large memory claim (e.g. 8 GiB) is admitted within a bounded, asserted
-##    wait while small claims (512 MiB) arrive continuously for the duration. The
-##    SAME test run against a naive CAS-loop admission MUST FAIL, and that failure
-##    is recorded in the milestone outcome as evidence the gate has teeth."
-##   :proves: SM-4
+## The gate: a large memory claim (e.g. 8 GiB) is admitted within a bounded,
+## asserted wait while small claims (512 MiB) arrive continuously for the
+## duration. The SAME test run against a naive CAS-loop admission MUST FAIL, and
+## that failure is recorded as evidence the gate has teeth.
+##   :proves: bounded wait for large claims
 ##
-## `RunQuota-Shared-Memory-Transport.md` §"2. Policy is the actual obstacle" is the
-## design authority: first-come-if-it-fits starves large claims because free
-## capacity never accumulates, and RunQuota exists to keep memory-heavy actions
-## schedulable, so this is a CORRECTNESS gate rather than a fairness preference.
-## The same section is explicit that admission is ONLINE — future arrivals are
-## unknown — so optimal packing is unattainable in principle and the achievable
-## goals are BOUNDED WAITING and NO OVERCOMMIT. Nothing more than that is claimed
-## here.
+## The design rule behind it: policy, not the claim, is the actual obstacle.
+## First-come-if-it-fits starves large claims because free capacity never
+## accumulates, and RunQuota exists to keep memory-heavy actions schedulable, so
+## this is a CORRECTNESS gate rather than a fairness preference. Admission is
+## also ONLINE — future arrivals are unknown — so optimal packing is
+## unattainable in principle and the achievable goals are BOUNDED WAITING and NO
+## OVERCOMMIT. Nothing more than that is claimed here.
 ##
 ## MOCKS: none. Real `fork`ed processes, a real file-backed `mmap(MAP_SHARED)`
 ## lease segment, every process at its own `MAP_FIXED` base, the real futex-class
-## park, and — for the naive arm — the real M2 packed-CAS claim path. The property
+## park, and — for the naive arm — the real packed-CAS claim path. The property
 ## under test is what a POLICY does to processes competing for one budget, so
 ## there is nothing here that could be mocked without testing something else.
 ##
@@ -28,10 +26,11 @@
 ## THE TOPOLOGY, AND WHY THE STARVATION IS STRUCTURAL RATHER THAN PROBABILISTIC
 ## ===========================================================================
 ##
-## This campaign has been burned three times by a gate that depended on the
-## scheduler: M2's `retryCount > 0`, M5's `roundsBusy + roundsLost > 0`, and M5's
-## first migration barrier. So the storm here is not "six processes ask for memory
-## quickly and hopefully overlap". It is an arithmetic identity:
+## This project has been burned three times by a gate that depended on the
+## scheduler: the packed-budget gate's `retryCount > 0`, the arbiter gate's
+## `roundsBusy + roundsLost > 0`, and the arbiter gate's first migration
+## barrier. So the storm here is not "six processes ask for memory quickly and
+## hopefully overlap". It is an arithmetic identity:
 ##
 ##   * A CLAIMER OWNS TWO REQUEST SLOTS AND **OVERLAPS ITS RESERVATIONS**: it
 ##     publishes the next request while still holding the current grant, and gives
@@ -97,20 +96,20 @@
 ##       `amSlotOrder` / `amFirstFit`.
 ##     * NO OVERCOMMIT throughout, sampled from the parent's own mapping.
 ##
-## PART 2 — THE NAIVE CAS LOOP, which is the control the milestone's gate names in
-##   so many words. No arbiter at all: every process uses M2's packed-CAS claim
-##   path directly, which is `RunQuota-Shared-Memory-Transport.md` §1's "read the
-##   packed budget, test fit, CAS the decremented value, retry on contention" and
-##   §2's "admits whoever arrives first and happens to fit". The large claim is
+## PART 2 — THE NAIVE CAS LOOP, which is the control the gate names in so many
+##   words. No arbiter at all: every process uses the packed-CAS claim path
+##   directly — read the packed budget, test fit, CAS the decremented value,
+##   retry on contention — which admits whoever arrives first and happens to
+##   fit. The large claim is
 ##   REQUIRED NOT to be admitted inside a deadline four times the bound PART 1
 ##   asserts, while the small claims are REQUIRED to keep succeeding — so the
 ##   failure is starvation and not a wedged run.
 ##
 ## PART 3 — THREE POLICY CONTROLS, one per mechanism plus the pair, run through
 ##   the SAME harness as PART 1 so the only difference is the policy:
-##     * `amFirstFit`  — M5's policy exactly: slot order, no reservation. REQUIRED
-##       to starve, and structurally so: the storm's occupancy floor alone defeats
-##       it, whatever the scheduler does.
+##     * `amFirstFit` — the arbiter's original policy exactly: slot order, no
+##       reservation. REQUIRED to starve, and structurally so: the storm's
+##       occupancy floor alone defeats it, whatever the scheduler does.
 ##     * `amSlotOrder` — the reservation kept but handed to the wrong request, so
 ##       capacity is held idle for somebody else. REQUIRED to starve, by the same
 ##       arithmetic: a head chosen by slot index is the LAST request in the scan
@@ -183,7 +182,7 @@ const
     ## shipping policy it is what drains the machine for the head. See the file
     ## header for why the workload deadlocks without a bound here.
   LargeHoldNs = 50_000_000'u64     ## the large claim's own hold, once admitted
-  ParkNs = 20_000_000'i64          ## bounded park, exactly as M5's harness uses
+  ParkNs = 20_000_000'i64          ## bounded park, as the arbiter gate uses
   OverlapParkNs = 2_000_000'i64    ## ...and a shorter one inside the overlap
                                    ## window, so the timeout is not overshot by
                                    ## most of a park
@@ -222,13 +221,14 @@ const
     ## small claims timing out, not as the large claim being late.
 
   ParentSampleBudget = 4_000_000
-    ## A FIXED sample count, for the reason M2's harness gives: a figure that
-    ## moves with ambient load cannot be quoted as a measured property.
+    ## A FIXED sample count, for the reason the packed-budget harness gives: a
+    ## figure that moves with ambient load cannot be quoted as a measured
+    ## property.
 
 type
   StormMode = enum
     smArbiter          ## the flat-combining arbiter, policy chosen by mutations
-    smNaiveCas         ## no arbiter at all: M2's packed-CAS claim loop
+    smNaiveCas         ## no arbiter at all: the packed-CAS claim loop
 
   ClaimerReport = object
     ok: uint64
@@ -277,7 +277,7 @@ proc quitChild(code: cint) {.noreturn.} = cExit(code)
 var tmpCounter = 0
 proc freshPath(tag: string): string =
   inc tmpCounter
-  getTempDir() / ("shmlease-m6-" & tag & "-" & $getpid() & "-" & $tmpCounter & ".seg")
+  getTempDir() / ("shmlease-starvation-" & tag & "-" & $getpid() & "-" & $tmpCounter & ".seg")
 
 proc cleanup(path: string) =
   try: removeFile(path)
@@ -314,7 +314,7 @@ proc stopSignalled(fd: cint): bool =
 
 proc spinFor(ns: uint64) =
   ## Hold a grant for a bounded, wall-clock time. Wall clock rather than an
-  ## iteration count for the reason M3's spinning control was rebuilt: an
+  ## iteration count for the reason the wait gate's spinning control was rebuilt: an
   ## iteration cap measures this host's speed, not the interval that was wanted.
   let until = nowNs() + ns
   while nowNs() < until: discard
@@ -339,9 +339,9 @@ type BoardSample = object
 proc sampleBoard(v: ArbiterView): BoardSample =
   ## One guarded snapshot of the whole board. The guard is a seqlock-style check
   ## on the role word and the combine sequence — the same guard, and for the same
-  ## reason, that M5's harness uses for its no-overcommit sampler: a multi-word
-  ## ledger read that straddles a commit can observe a state the system was never
-  ## in. Measured there at one bad sample in ~160,000.
+  ## reason, that the arbiter gate's harness uses for its no-overcommit sampler:
+  ## a multi-word ledger read that straddles a commit can observe a state the
+  ## system was never in. Measured there at one bad sample in ~160,000.
   ##
   ## TWO PROPERTIES COME OUT OF THIS ONE SCAN.
   ##
@@ -358,8 +358,8 @@ proc sampleBoard(v: ArbiterView): BoardSample =
   ## `headWaiting and smallWaiting and freeUnits >= SmallUnits` is **THE IDLE
   ## HOLD, OBSERVED IN THE SHARED STATE**: capacity is genuinely free, a small
   ## claim is published and wants it, and it is not being given out. That is the
-  ## behaviour M6 exists to add, seen from outside the arbiter rather than counted
-  ## inside it.
+  ## behaviour the anti-starvation policy exists to add, seen from outside the
+  ## arbiter rather than counted inside it.
   let role0 = v.roleSnapshot()
   let seq0 = v.combineSeq()
   let cseq = seq0
@@ -415,9 +415,10 @@ proc claimerMain(claimerId: int; path: string; wantBase: pointer; t0: uint64;
 
   # TWO SLOTS, TWO CLIENTS. A request slot carries at most one outstanding
   # request by construction (`publishRequest` refuses while a grant is
-  # outstanding, which is M5's structural form of `publishGrant`'s precondition),
-  # so publishing the next request while still holding the current grant needs a
-  # second slot. That is the whole mechanism behind the gap-free storm.
+  # outstanding, which is the arbiter's structural form of `publishGrant`'s
+  # precondition), so publishing the next request while still holding the
+  # current grant needs a second slot. That is the whole mechanism behind the
+  # gap-free storm.
   var cs: array[SlotsPerClaimer, ArbiterClient]
   for k in 0 ..< SlotsPerClaimer:
     let slot = claimerId * SlotsPerClaimer + k
@@ -443,7 +444,7 @@ proc claimerMain(claimerId: int; path: string; wantBase: pointer; t0: uint64;
   proc driveUntilAnswered(k: int): AnswerStatus =
     ## Combine, then park with a bounded timeout, until this client's own answer
     ## is on its value word. Every process drives rounds — there is no dedicated
-    ## combiner — which is the flat-combining shape M5 established.
+    ## combiner — which is the flat-combining shape the arbiter established.
     let deadline = nowNs() + MaxClaimerWaitNs
     while true:
       if cs[k].tryCombine(r) == cbCommitted:
@@ -611,10 +612,10 @@ proc largeMain(path: string; wantBase: pointer; mutations: ArbiterMutations;
 # THE NAIVE CAS-LOOP ARM — no arbiter, no requests, no global view.
 # ===========================================================================
 #
-# `RunQuota-Shared-Memory-Transport.md` §1: "read the packed budget, test fit, CAS
-# the decremented value, retry on contention". §2: "A pure CAS loop admits whoever
-# arrives first and happens to fit. That starves large claims." This is that loop,
-# through the shipping M2 API, with no arbiter bound to the segment at all.
+# The naive claim: read the packed budget, test fit, CAS the decremented value,
+# retry on contention. A pure CAS loop admits whoever arrives first and happens
+# to fit, and that starves large claims. This is that loop, through the shipping
+# packed-budget API, with no arbiter bound to the segment at all.
 
 proc naiveClaimerMain(claimerId: int; path: string; wantBase: pointer; t0: uint64;
     repFd: cint; readyW: cint; goR: cint; warmW: cint; stopR: cint) {.noreturn.} =
@@ -713,9 +714,9 @@ proc naiveLargeMain(path: string; wantBase: pointer; deadlineNs: uint64;
 proc runStorm(l: var ShmLease; path: string; mode: StormMode;
     mutations: ArbiterMutations; deadlineNs: uint64): StormResult =
   let segSize = l.segmentSize()
-  # PAGE SIZE IS A HOST PROPERTY — 16 KiB on Apple Silicon — and M2 paid for
-  # assuming otherwise: a `MAP_FIXED` base strided by 4096 is misaligned for most
-  # children and fails with a silent `EINVAL`.
+  # PAGE SIZE IS A HOST PROPERTY — 16 KiB on Apple Silicon — and the
+  # packed-budget gate paid for assuming otherwise: a `MAP_FIXED` base strided
+  # by 4096 is misaligned for most children and fails with a silent `EINVAL`.
   let ps = int(sysconf(SC_PAGESIZE))
   doAssert ps > 0
   let stride = ((segSize + ps - 1) div ps) * ps
@@ -837,7 +838,7 @@ proc runStorm(l: var ShmLease; path: string; mode: StormMode;
     # Yield RARELY. An earlier version yielded every 64 samples and, under 2x CPU
     # oversubscription, collected 513 usable samples where an idle host collected
     # 90,000 — which made the floor on the evidence a function of ambient load,
-    # which is the exact class of defect M2 was failed for.
+    # which is the exact class of defect the packed-budget gate was failed for.
     if (samples and 4095) == 0: discard sched_yield()
 
   # GATE 3 — the large claimant has finished (granted, or out of time).
@@ -927,7 +928,7 @@ proc reserveTotals(run: StormResult): (uint64, uint64) =
 # PART 1 — THE GATE.
 # ===========================================================================
 
-suite "M6 gate: a large claim is admitted under a continuous small-claim storm":
+suite "anti-starvation gate: a large claim is admitted under a continuous small-claim storm":
   test "8 GiB is admitted within a bounded wait while 512 MiB claims never stop":
     let path = freshPath("gate")
     defer: cleanup(path)
@@ -958,7 +959,7 @@ suite "M6 gate: a large claim is admitted under a continuous small-claim storm":
     check run.minOccupancyUnits >= uint32(NClaimers) * SmallUnits
     check ct.grants > 0'u64
 
-    # --- 1. SM-4: THE BOUNDED WAIT -------------------------------------------
+    # --- 1. THE BOUNDED WAIT FOR A LARGE CLAIM ------------------------------
     check run.large.granted == 1'u64
     let waitNs = run.large.grantedNs - run.large.publishNs
     check waitNs <= AdmitBoundNs
@@ -1046,7 +1047,7 @@ suite "M6 gate: a large claim is admitted under a continuous small-claim storm":
     check vecFits(v.heldSum(), MachineCap)
     check l.noOvercommit(MachineBudgetIndex)
 
-    echo "  [m6 gate] admitted in ", waitNs div 1_000_000, " ms (bound ",
+    echo "  [anti-starvation gate] admitted in ", waitNs div 1_000_000, " ms (bound ",
       AdmitBoundNs div 1_000_000, " ms); small grants=", ct.grants,
       " (pre ", preGrants, " @ ", preRate, "/s, tail ", tailGrants, " @ ",
       tailRate, "/s); reservations=", reservations, " idle-hold blocks=", blocks,
@@ -1063,7 +1064,7 @@ suite "M6 gate: a large claim is admitted under a continuous small-claim storm":
 # PART 2 — THE NAIVE CAS LOOP. The control the gate names in so many words.
 # ===========================================================================
 
-suite "M6 gate has teeth: a naive CAS loop STARVES the same claim":
+suite "anti-starvation gate has teeth: a naive CAS loop STARVES the same claim":
   test "packed-CAS admission never admits 8 GiB in 4x the asserted bound":
     let path = freshPath("naive")
     defer: cleanup(path)
@@ -1073,7 +1074,7 @@ suite "M6 gate has teeth: a naive CAS loop STARVES the same claim":
     let run = runStorm(l, path, smNaiveCas, {}, StarveDeadlineNs)
     let ct = claimerTotals(run)
 
-    # THE FAILURE, RECORDED. This is the arm the milestone requires to fail.
+    # THE FAILURE, RECORDED. This is the arm the gate requires to fail.
     check run.large.granted == 0'u64
 
     # ...and it FAILED BY STARVING, not by wedging. Both halves are needed: a run
@@ -1082,12 +1083,12 @@ suite "M6 gate has teeth: a naive CAS loop STARVES the same claim":
     check ct.grants > uint64(NClaimers)
     check run.minOccupancyUnits >= uint32(NClaimers) * SmallUnits
     check run.overcommitSamples == 0'u64
-    # No arbiter was ever bound to this segment: the whole arm ran through M2's
+    # No arbiter was ever bound to this segment: the whole arm ran through the
     # packed-CAS claim path, which is what "naive CAS-loop admission" means.
     check l.arbiterView().heldSum() == ResourceVec()
     check l.claimCount(MachineBudgetIndex) > uint64(NClaimers)
 
-    echo "  [m6 naive CAS] large claim NOT admitted in ",
+    echo "  [anti-starvation naive CAS] large claim NOT admitted in ",
       StarveDeadlineNs div 1_000_000, " ms; small claims granted=", ct.grants,
       " (CAS claims=", l.claimCount(MachineBudgetIndex), ", refusals=",
       l.refusalCount(MachineBudgetIndex), ", retries=",
@@ -1115,7 +1116,8 @@ proc starvationArm(tag: string; mutations: ArbiterMutations;
   if requireStarved:
     check run.large.granted == 0'u64
   # ...by starvation rather than by a wedged run: the small claims kept flowing
-  # the whole time, which is precisely the condition SM-4 names.
+  # the whole time, which is precisely the condition the bounded-wait guarantee
+  # names.
   check ct.errors == 0'u64
   check ct.grants > uint64(NClaimers)
   check run.minOccupancyUnits >= uint32(NClaimers) * SmallUnits
@@ -1129,7 +1131,7 @@ proc starvationArm(tag: string; mutations: ArbiterMutations;
   else:
     check reservations == 0'u64
     check blocks == 0'u64
-  echo "  [m6 control ", tag, "] large claim ",
+  echo "  [anti-starvation control ", tag, "] large claim ",
     (if run.large.granted == 1'u64: "ADMITTED (in " &
         $((run.large.grantedNs - run.large.publishNs) div 1_000_000) & " ms)"
      else: "NOT admitted in " & $(StarveDeadlineNs div 1_000_000) & " ms"),
@@ -1139,8 +1141,8 @@ proc starvationArm(tag: string; mutations: ArbiterMutations;
     " min occupancy=", run.minOccupancyUnits, " units"
   l.detach()
 
-suite "M6 gate has teeth: each half of the policy is load-bearing":
-  test "amFirstFit (M5's policy: slot order, no reservation) STARVES it":
+suite "anti-starvation gate has teeth: each half of the policy is load-bearing":
+  test "amFirstFit (the arbiter's original policy: slot order, no reservation) STARVES it":
     starvationArm("firstfit", {amFirstFit}, false, true)
 
   test "amNoReserve (arrival order, nothing held idle) is NOT a structural control":

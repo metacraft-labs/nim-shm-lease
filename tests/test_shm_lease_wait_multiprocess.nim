@@ -1,13 +1,14 @@
-## THE M3 GATE — cross-process blocking at DELIBERATELY DIFFERING virtual bases.
+## THE WAIT GATE — cross-process blocking at DELIBERATELY DIFFERING virtual bases.
 ##
-## The gate, as the milestone states it:
-##   "Cross-process wake test at DIFFERING virtual bases on Linux and macOS: a
-##    waiter blocks, a second process wakes it, the waiter observes the grant.
-##    Asserts (a) zero syscalls on the uncontended fast path via strace/dtrace
-##    counting, (b) a blocked waiter consumes no measurable CPU over a multi-second
-##    block, (c) spurious wakeups are tolerated (waiter re-validates). Portable
-##    no-op arm compiles and reports unavailable elsewhere."
-##   :proves: SM-1, SM-2
+## What this gate demonstrates:
+##   A cross-process wake at DIFFERING virtual bases on Linux and macOS: a
+##   waiter blocks, a second process wakes it, and the waiter observes the
+##   grant. It asserts (a) zero syscalls on the uncontended fast path, by
+##   syscall counting (strace/dtrace externally), (b) that a blocked waiter
+##   consumes no measurable CPU over a multi-second block, and (c) that spurious
+##   wakeups are tolerated (the waiter re-validates). The portable no-op arm
+##   compiles and reports unavailable elsewhere. Proves: a blocked waiter burns
+##   no CPU; the uncontended fast path makes no system call.
 ##
 ## MOCKS: none, and none are possible. The property under test is that a process
 ## blocked in the kernel is woken by a DIFFERENT process addressing the same shared
@@ -23,7 +24,8 @@
 ##   A child maps the segment with `MAP_FIXED` at a base the parent chose before
 ##   forking, blocks on its own wait word, and is woken by the parent writing and
 ##   waking through the parent's OWN, different, mapping. The bases are asserted to
-##   differ, so this is simultaneously the SM-7 statement for the wait word and the
+##   differ, so this is simultaneously the position-independence statement for the
+##   wait word and the
 ##   direct assertion of the keying rule the design depends on — Linux shared
 ##   futexes key on inode + offset rather than the virtual address, and macOS's
 ##   `OS_SYNC_*_SHARED` exists precisely to allow a wake from another process. The
@@ -32,16 +34,18 @@
 ##   that does not exist; the child's own park count, published through shared
 ##   memory, is what shows it did.
 ##
-## PHASE B — SM-1, WITH A SPINNING NEGATIVE CONTROL. Two children block for the
-##   same multi-second window at two different bases: one parks on the wait word,
-##   the other BUSY-WAITS on it, which is the implementation the design spec
+## PHASE B — NO SPINNING, WITH A SPINNING NEGATIVE CONTROL. Two children block for
+##   the same multi-second window at two different bases: one parks on the wait
+##   word, the other BUSY-WAITS on it, which is the implementation this library
 ##   prohibits. Both report their own `getrusage` CPU. The parked waiter must be
 ##   under the CPU limit; the spinner must be OVER it. That second assertion is
 ##   what gives the first one teeth — a threshold nothing can fail is not a
-##   measurement, and "spin-then-park implementations pass a latency benchmark and
-##   fail this one" is the spec's own stated reason for gating SM-1 separately.
+##   measurement, and spin-then-park implementations pass a latency benchmark and
+##   fail this one, which is why "a blocked waiter burns no CPU" is gated
+##   separately from latency.
 ##
-## PHASE C — SM-2 AT A DIFFERING BASE. The child measures the KERNEL's count of the
+## PHASE C — THE ZERO-SYSCALL FAST PATH AT A DIFFERING BASE. The child measures
+##   the KERNEL's count of the
 ##   syscalls it made (`shm_lease/syscount`) across 200000 uncontended fast-path
 ##   waits and 200000 no-waiter wakes, and separately across a batch of forced
 ##   wakes. Zero, zero, and non-zero. Doing it in the child rather than only in the
@@ -54,23 +58,25 @@
 ##   process-local scope (`FUTEX_*_PRIVATE` / `OS_SYNC_WAIT_ON_ADDRESS_NONE`). The
 ##   parent publishes and wakes both with the cross-process scope. The shared waiter
 ##   must be woken promptly; the process-local waiter must NOT be — it must sit
-##   until its own timeout. This is the campaign's "assert this rather than assuming
-##   it": if the two behaved the same, the keying claim would be unfounded.
+##   until its own timeout. The keying rule is asserted rather than assumed: if
+##   the two behaved the same, the keying claim would be unfounded.
 ##
 ## PHASE E — position independence of the segment itself, in-process: remap at yet
 ##   another base, re-read every value, and audit for stored pointers.
 ##
-## HARNESS SHAPE IS M2's, DELIBERATELY REUSED rather than re-derived (the
-## milestone's :next_steps: says so). One `PROT_NONE` region reserved BEFORE the
-## fork, so child `i` maps at `region + i * pageAlignedStride` and the bases are
-## pairwise distinct BY CONSTRUCTION — two forked children both calling
-## `mmap(nil, ...)` would very likely land at the SAME address and prove nothing
-## about either differing-base blocking or the inode+offset keying rule. The stride
-## is `sysconf(_SC_PAGESIZE)`-derived: `MAP_FIXED` needs a page-aligned address and
+## HARNESS SHAPE IS THE PACKED-BUDGET GATE'S
+## (`tests/test_shm_lease_multiprocess.nim`), DELIBERATELY REUSED rather than
+## re-derived. One `PROT_NONE` region reserved BEFORE the fork, so child `i`
+## maps at `region + i * pageAlignedStride` and the bases are pairwise distinct
+## BY CONSTRUCTION — two forked children both calling `mmap(nil, ...)` would
+## very likely land at the SAME address and prove nothing about either
+## differing-base blocking or the inode+offset keying rule. The stride is
+## `sysconf(_SC_PAGESIZE)`-derived: `MAP_FIXED` needs a page-aligned address and
 ## the page size is a HOST property (16 KiB on Apple Silicon, 4 KiB elsewhere),
-## which is the hazard M2 hit and M3's :notes: carried forward. A start barrier over
+## which is the hazard the packed-budget gate hit first. A start barrier over
 ## a pipe releases every child with one `close`, and the report pipe is DRAINED
-## BEFORE the children are reaped — reaping first is the pipe deadlock M2 found.
+## BEFORE the children are reaped — reaping first is the pipe deadlock the
+## packed-budget gate found.
 
 import std/[os, posix, strutils, unittest]
 import shm_lease/[waitword, syscount]
@@ -81,10 +87,10 @@ import shm_lease/[waitword, syscount]
 
 const
   SlotCount = 8
-    ## Per-waiter slots. The design spec requires each waiter to have its OWN wait
+    ## Per-waiter slots. Each waiter has its OWN wait
     ## word — a shared one reintroduces the thundering herd by construction — so
-    ## the segment is an array from the start even though M3 parks at most two
-    ## waiters at a time.
+    ## the segment is an array from the start even though this gate parks at
+    ## most two waiters at a time.
   ProgressSlot = SlotCount - 1
     ## A slot used as a one-way progress channel from child to parent: the child
     ## publishes its park count into it, and the parent reads it. Shared memory
@@ -147,7 +153,7 @@ proc quitChild(code: cint) {.noreturn.} = cExit(code)
 var tmpCounter = 0
 proc freshPath(tag: string): string =
   inc tmpCounter
-  getTempDir() / ("shmlease-m3-" & tag & "-" & $getpid() & "-" & $tmpCounter & ".seg")
+  getTempDir() / ("shmlease-wait-" & tag & "-" & $getpid() & "-" & $tmpCounter & ".seg")
 
 proc cleanup(path: string) =
   try: removeFile(path)
@@ -227,8 +233,9 @@ proc childMain(childId: int; role: ChildRole; slot: int; path: string;
   prefaultWaitWord(seg.base, off)
   let lastSeen = seg.slotValue(slot)
 
-  # START BARRIER (M2's shape): announce "attached", then block until the parent
-  # has every child's announcement and releases them all with one `close`.
+  # START BARRIER (the packed-budget gate's shape): announce "attached", then
+  # block until the parent has every child's announcement and releases them all
+  # with one `close`.
   var one: byte = 1
   if not writeFull(readyW, addr one, 1):
     discard writeFull(pipeW, addr rep, sizeof(rep)); quitChild(13)
@@ -270,10 +277,11 @@ proc childMain(childId: int; role: ChildRole; slot: int; path: string;
     rep.payload = seg.slotPayload(slot)
 
   of crSpinWaiter:
-    # THE NEGATIVE CONTROL for SM-1: the prohibited implementation. It re-reads the
-    # word in a tight loop instead of parking, which is what "a spinning waiter on
-    # a CPU-saturated build host steals a core from the actions it waits for" means
-    # concretely. The cap bounds the damage if the parent dies.
+    # THE NEGATIVE CONTROL for "no spinning": the prohibited implementation. It
+    # re-reads the word in a tight loop instead of parking, which is what "a
+    # spinning waiter on a CPU-saturated build host steals a core from the
+    # actions it waits for" means concretely. The cap bounds the damage if the
+    # parent dies.
     var spins = 0'u64
     # The cap is on WALL TIME, not on iteration count. An iteration cap is a bug
     # waiting for a faster machine or a shorter window: at
@@ -302,7 +310,8 @@ proc childMain(childId: int; role: ChildRole; slot: int; path: string;
     rep.lastErrno = int32(waitWordLastErrno)
 
   of crFastPath:
-    # SM-2, measured at a MAP_FIXED base in a real second process.
+    # The zero-syscall fast path, measured at a MAP_FIXED base in a real second
+    # process.
     resetWaitWordCounters()
     let cur = seg.slotValue(slot)
     let w0 = unixSyscallCount()
@@ -347,8 +356,9 @@ proc startPhase(seg: var WaitSegment; path: string; roles: openArray[ChildRole];
   doAssert roles.len == slots.len
   let n = roles.len
   # MAP_FIXED needs a PAGE-ALIGNED address and the page size is a HOST property —
-  # 16 KiB on Apple Silicon, 4 KiB elsewhere. M2 strode by the segment size and got
-  # a silent EINVAL for most children; ask, do not assume.
+  # 16 KiB on Apple Silicon, 4 KiB elsewhere. The packed-budget gate first
+  # strode by the segment size and got a silent EINVAL for most children; ask,
+  # do not assume.
   let ps = pageSize()
   doAssert ps > 0
   let stride = ((seg.size + ps - 1) div ps) * ps
@@ -395,9 +405,10 @@ proc startPhase(seg: var WaitSegment; path: string; roles: openArray[ChildRole];
 
 proc finishPhase(p: var Phase): seq[ChildReport] =
   ## DRAIN THE REPORT PIPE BEFORE REAPING. Reaping first is the classic pipe
-  ## deadlock, and M2's harness hit it for real — the parent sat in `waitpid` while
-  ## a child sat in `write`. Draining first removes the dependency on pipe capacity
-  ## rather than staying just under whatever it happens to be.
+  ## deadlock, and the packed-budget gate's harness hit it for real — the parent
+  ## sat in `waitpid` while a child sat in `write`. Draining first removes the
+  ## dependency on pipe capacity rather than staying just under whatever it
+  ## happens to be.
   for i in 0 ..< p.nChildren:
     var rep: ChildReport
     doAssert readFull(p.reportR, addr rep, sizeof(rep)),
@@ -431,16 +442,16 @@ proc awaitProgress(seg: var WaitSegment; atLeast: uint64; budgetMs = 5_000): boo
 # ===========================================================================
 
 when not waitWordSupported:
-  suite "M3 gate: portable no-op arm":
+  suite "wait gate: portable no-op arm":
     test "the blocking primitive reports unavailable rather than failing to build":
       # Windows lands here by design: `WaitOnAddress` is within-process only, so
       # the cross-process wake path needs named kernel objects and is out of scope
-      # for this campaign. The gap is recorded in the capability record.
+      # here. The gap is recorded in the capability record.
       check not waitWordAvailable()
       check createWaitSegment("unused", 4).available == false
 
 else:
- suite "M3 gate: cross-process blocking at differing virtual bases":
+ suite "wait gate: cross-process blocking at differing virtual bases":
 
   test "A. a waiter blocks, another process wakes it, spurious wakes tolerated":
     let path = freshPath("wake")
@@ -491,8 +502,8 @@ else:
     check waitersSeen == 1'u32
     # DIFFERING VIRTUAL BASES. This is the whole point: the wake was issued at the
     # parent's address and received at the child's, so the primitive cannot be
-    # keyed on the virtual address. On Linux that is the inode+offset rule stated
-    # in the design spec; on macOS it is what OS_SYNC_*_SHARED exists for.
+    # keyed on the virtual address. On Linux that is the inode+offset keying of
+    # shared futexes; on macOS it is what OS_SYNC_*_SHARED exists for.
     check r.base != cast[uint64](seg.mappedBase())
     check r.waitRc == uint32(ord(wrNotEqual))       # it observed the CHANGE
     check r.payload == GrantPayloadA                # ...and the right payload
@@ -509,7 +520,7 @@ else:
       " payload=0x", toHex(r.payload)
     seg.detach()
 
-  test "B. SM-1: a blocked waiter burns no CPU; a spinning one fails the same limit":
+  test "B. a blocked waiter burns no CPU; a spinning one fails the same limit":
     let path = freshPath("cpu")
     defer: cleanup(path)
     var seg = createWaitSegment(path, SlotCount)
@@ -548,7 +559,7 @@ else:
     check blocked.wallNs >= uint64(heldNs) * 9 div 10
     check spun.wallNs >= uint64(heldNs) * 9 div 10
 
-    # --- SM-1 -------------------------------------------------------------
+    # --- a blocked waiter burns no CPU -------------------------------------
     check blocked.cpuNs < BlockedCpuLimitNs
     # --- and the control that gives the limit teeth ------------------------
     # The IDENTICAL assertion applied to the prohibited implementation must FAIL,
@@ -580,7 +591,7 @@ else:
       "x  limit=", BlockedCpuLimitNs div 1_000_000, "ms"
     seg.detach()
 
-  test "C. SM-2: the fast path costs zero syscalls in a second process too":
+  test "C. the fast path costs zero syscalls in a second process too":
     let path = freshPath("sm2")
     defer: cleanup(path)
     var seg = createWaitSegment(path, SlotCount)
@@ -594,8 +605,8 @@ else:
     check r.parks == 0'u64
 
     if syscallCountAvailable():
-      check r.fastWaitSyscalls == 0'u64                     # <-- SM-2, waiter side
-      check r.fastWakeSyscalls == 0'u64                     # <-- SM-2, waker side
+      check r.fastWaitSyscalls == 0'u64                     # <-- no syscall, waiter side
+      check r.fastWakeSyscalls == 0'u64                     # <-- no syscall, waker side
       check r.forcedWakeSyscalls >= uint64(ForcedWakeControl)  # <-- the control
       echo "  [C] at base 0x", toHex(r.base), ": ", FastPathIterations,
         " fast-path waits -> ", r.fastWaitSyscalls, " syscalls; ",
@@ -603,18 +614,19 @@ else:
         " syscalls; control ", ForcedWakeControl, " forced wakes -> ",
         r.forcedWakeSyscalls, " syscalls"
     else:
-      # Linux: there is no cheap in-process kernel syscall counter, so SM-2 is
-      # measured from OUTSIDE with `just test-syscalls` (strace -c). Say so loudly
-      # rather than let the phase pass while asserting nothing.
+      # Linux: there is no cheap in-process kernel syscall counter, so the
+      # zero-syscall fast path is measured from OUTSIDE with `just
+      # test-syscalls` (strace -c). Say so loudly rather than let the phase pass
+      # while asserting nothing.
       echo "  [C] SKIPPED: no in-process kernel syscall counter on this platform. " &
-        "SM-2 must be measured externally here — run `just test-syscalls`."
+        "the zero-syscall fast path must be measured externally here — run `just test-syscalls`."
       check true
     seg.detach()
 
   test "D. the cross-process scope is load-bearing, not decorative":
-    # Milestone M3: shared futexes key on
-    # inode + offset rather than the virtual address — "assert this rather than
-    # assuming it". The assertion is that the PROCESS-LOCAL variant, on the same
+    # Shared futexes key on inode + offset rather than the virtual address, and
+    # that is asserted here rather than assumed. The assertion is that the
+    # PROCESS-LOCAL variant, on the same
     # word in the same shared mapping under the same schedule, is NOT woken.
     let path = freshPath("scope")
     defer: cleanup(path)
@@ -649,7 +661,8 @@ else:
 
     # The process-local waiter was NOT: it slept until its own timeout. If this
     # child came back early, the two scopes are not distinguishable and the keying
-    # claim in the design spec would be unfounded.
+    # claim this design relies on would be unfounded.
+
     check lo.waitRc == uint32(ord(wrTimedOut))
     check lo.wallNs >= uint64(ProcLocalTimeoutNs) * 9 div 10
 

@@ -1,6 +1,6 @@
 -------------------------- MODULE shm_lease_combine_MC --------------------------
 (***************************************************************************)
-(* THE FLAT-COMBINING ARBITER: finite instance for TLC (MV2).              *)
+(* THE FLAT-COMBINING ARBITER: finite instance for TLC (combiner model).    *)
 (*                                                                         *)
 (* TWO client processes, each owning its own request slot and each able to  *)
 (* become the combiner -- which is the minimum that makes the role MIGRATE   *)

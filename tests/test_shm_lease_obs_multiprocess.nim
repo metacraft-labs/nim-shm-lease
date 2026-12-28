@@ -1,15 +1,18 @@
-## THE M4 GATE — the observation ring under real multi-process saturation, with a
-## real non-polling consumer, at DELIBERATELY DIFFERING virtual bases.
+## THE OBSERVATION-RING GATE — the observation ring under real multi-process
+## saturation, with a real non-polling consumer, at DELIBERATELY DIFFERING virtual
+## bases.
 ##
-## The gate, as the milestone states it:
-##   "Saturation test: producers append faster than the consumer drains; asserts
-##    every record is either delivered intact or counted as a drop (delivered +
-##    dropped == produced, no torn records), and that the producing process's wall
-##    time is statistically indistinguishable from a no-observation control. Idle
-##    test: a quiet ring costs ZERO consumer wakeups over a multi-second window.
-##    Signalling test: producers signal only on the empty-to-non-empty transition,
-##    asserted by counting wake syscalls under a sustained non-empty ring."
-##   :proves: OS-1, OS-2, SM-1 (consumer side), SM-2
+## What this gate demonstrates:
+##   Saturation: producers append faster than the consumer drains; every record
+##   is either delivered intact or counted as a drop (delivered + dropped ==
+##   produced, no torn records), and the producing process's wall time is
+##   statistically indistinguishable from a no-observation control. Idle: a
+##   quiet ring costs ZERO consumer wakeups over a multi-second window.
+##   Signalling: producers signal only on the empty-to-non-empty transition,
+##   asserted by counting wake syscalls under a sustained non-empty ring.
+##   Proves: publishing never blocks, never fails a run and needs no daemon;
+##   drops are counted and surfaced; a blocked consumer burns no CPU; the
+##   uncontended fast path makes no system call.
 ##
 ## MOCKS: none, and none are possible. The properties under test are that SEPARATE
 ## PROCESSES appending through THEIR OWN virtual mappings lose nothing silently, and
@@ -23,7 +26,8 @@
 ##
 ## PHASE A — SATURATION. `P` producer children hammer a small ring while the parent
 ##   drains it, THROTTLED so the producers genuinely outrun it. Contention and
-##   overflow are STRUCTURAL, not incidental — M2's two-gate harness is reused
+##   overflow are STRUCTURAL, not incidental — the packed-budget gate's two-gate
+##   harness (`tests/test_shm_lease_multiprocess.nim`) is reused
 ##   (a start barrier plus a stop gate, so at the instant the parent holds every
 ##   child's "I am inside the loop" announcement, every child provably IS inside it
 ##   and none may leave) and the drop count has a DERIVED LOWER BOUND: with capacity
@@ -32,7 +36,8 @@
 ##   arithmetic, not luck. The overlap assertions come FIRST so a regression names
 ##   the cause (serial execution) rather than only the symptom.
 ##
-## PHASE B — OS-1, THE PERTURBATION MEASUREMENT. Each child times the SAME synthetic
+## PHASE B — PUBLISHING DOES NOT PERTURB THE PRODUCER: THE PERTURBATION
+##   MEASUREMENT. Each child times the SAME synthetic
 ##   workload six ways IN ITS OWN PROCESS — with no observation at all, with an
 ##   observation appended to its OWN ring, to a ring SHARED by every child, and to a
 ##   SATURATED ring (so the drop path is what is measured), then with one bare
@@ -80,33 +85,37 @@
 ##   A result that cannot physically happen must fail loudly rather than pass
 ##   silently, which is what the old `medOwn < limit` did with every negative sample.
 ##
-## PHASE C — SM-1 (CONSUMER SIDE) AND THE IDLE GATE. A consumer child blocks on a
+## PHASE C — NO SPINNING (CONSUMER SIDE) AND THE IDLE GATE. A consumer child
+## blocks on a
 ##   quiet ring for a multi-second window; a second child POLLS the same ring, which
 ##   is the implementation this design exists to remove. The blocked child must come
 ##   back having entered the kernel exactly ONCE — i.e. ZERO wakeups over the whole
 ##   window — and having burned no measurable CPU; the poller must exceed the same
 ##   limits. A threshold nothing can fail is not a measurement.
 ##
-## PHASE D — SM-2 AND THE SIGNALLING RULE. A consumer child parks; the parent then
+## PHASE D — THE ZERO-SYSCALL FAST PATH AND THE SIGNALLING RULE. A consumer child
+##   parks; the parent then
 ##   appends a long burst that keeps the ring non-empty throughout, and counts its
 ##   OWN kernel syscalls. Exactly ONE — the empty-to-non-empty transition — against
-##   a control arm running the naive "signal on every append", which the transport
-##   spec names as the thing that "would restore the syscall this design removes".
+##   a control arm running the naive "signal on every append", which would restore
+##   the syscall this design removes.
 ##
 ## PHASE E — NO DAEMON ATTACHED. A child at its own base publishes into a ring
 ##   nobody drains and nobody has ever registered against: no failure, no block, and
 ##   every record either accepted or counted.
 ##
-## HARNESS SHAPE IS M2's AND M3's, DELIBERATELY REUSED rather than re-derived. One
+## HARNESS SHAPE IS THE PACKED-BUDGET AND WAIT GATES', DELIBERATELY REUSED rather
+## than re-derived. One
 ## `PROT_NONE` region reserved BEFORE the fork, so child `i` maps at
 ## `region + i * pageAlignedStride` and the bases are pairwise distinct BY
 ## CONSTRUCTION — two forked children both calling `mmap(nil, ...)` would very likely
 ## land at the SAME address and prove nothing. The stride comes from
 ## `sysconf(_SC_PAGESIZE)`, never from a hard-coded 4096 (16 KiB on Apple Silicon —
-## the hazard M2 hit, carried forward through M3's and M4's `:notes:`). A start
+## the hazard the packed-budget gate hit, carried forward through the wait gate and
+## this one). A start
 ## barrier over a pipe releases every child with one `close`, and the report pipe is
 ## DRAINED BEFORE the children are reaped, because reaping first is the pipe
-## deadlock M2 found for real.
+## deadlock the packed-budget gate found for real.
 
 import std/[algorithm, os, posix, strutils, unittest]
 import shm_lease/[obsring, waitword, syscount, anchor]
@@ -209,9 +218,9 @@ const
     ## i.e. ~7x this one, and a threshold nothing realistic can violate is not a
     ## measurement.
     ##
-    ## Calibrated FROM BOTH SIDES, as M3's CPU limit is: the ring arms must stay
-    ## under it AND both IPC control arms must EXCEED it. A tolerance only one side
-    ## can fail is not a measurement.
+    ## Calibrated FROM BOTH SIDES, as the wait gate's CPU limit is: the ring
+    ## arms must stay under it AND both IPC control arms must EXCEED it. A
+    ## tolerance only one side can fail is not a measurement.
     ##
     ## WHAT THIS IS NOT: it is NOT a claim that observing is INDISTINGUISHABLE from
     ## not observing. It is not — the ring arm reads 3-5 per mille (release) against
@@ -248,8 +257,8 @@ const
   DefaultIdleSeconds = 3
   IdleCpuLimitNs = 20_000_000'u64
     ## 20 ms of CPU over a multi-second idle block — under 1% of one core. The same
-    ## limit M3 used for the waiter side, applied here to the CONSUMER side, and
-    ## again asserted against a control that must EXCEED it.
+    ## limit the wait gate uses for the waiter side, applied here to the
+    ## CONSUMER side, and again asserted against a control that must EXCEED it.
   PollIntervalMs = 1
     ## The polling control's interval. One millisecond is a generous poller; a real
     ## one would be faster and burn more.
@@ -328,7 +337,7 @@ proc quitChild(code: cint) {.noreturn.} = cExit(code)
 var tmpCounter = 0
 proc freshPath(tag: string): string =
   inc tmpCounter
-  getTempDir() / ("shmlease-m4-" & tag & "-" & $getpid() & "-" & $tmpCounter & ".seg")
+  getTempDir() / ("shmlease-obsmp-" & tag & "-" & $getpid() & "-" & $tmpCounter & ".seg")
 
 proc cleanup(path: string) =
   try: removeFile(path)
@@ -495,8 +504,9 @@ proc childMain(childId: int; role: ChildRole; path: string; wantBase: pointer;
     warmRing(own)
     warmRing(full)
 
-  # START BARRIER (M2's shape): announce "attached", then block until the parent has
-  # every child's announcement and releases them all with one `close`.
+  # START BARRIER (the packed-budget gate's shape): announce "attached", then
+  # block until the parent has every child's announcement and releases them all
+  # with one `close`.
   var one: byte = 1
   if not writeFull(readyW, addr one, 1):
     discard writeFull(pipeW, addr rep, sizeof(rep)); quitChild(14)
@@ -512,14 +522,15 @@ proc childMain(childId: int; role: ChildRole; path: string; wantBase: pointer;
 
   case role
   of crProducer:
-    # THE STOP GATE (M2's second gate, and it is load-bearing): after its FIRST
-    # append the child announces "I am inside the loop", and it may not LEAVE the
-    # loop until the parent closes the stop pipe. So at the instant the parent holds
-    # every announcement, every child provably IS inside the hammering loop and none
-    # can exit — simultaneity becomes a fact the harness witnessed rather than a
-    # probability. A hard cap keeps the child terminating if the parent dies.
-    # The stop-gate probe must never BLOCK the hammering loop, so the child reads it
-    # non-blockingly: EAGAIN means "still gated", 0 (EOF) means "released".
+    # THE STOP GATE (the packed-budget harness's second gate, and it is
+    # load-bearing): after its FIRST append the child announces "I am inside the
+    # loop", and it may not LEAVE the loop until the parent closes the stop
+    # pipe. So at the instant the parent holds every announcement, every child
+    # provably IS inside the hammering loop and none can exit — simultaneity
+    # becomes a fact the harness witnessed rather than a probability. A hard cap
+    # keeps the child terminating if the parent dies. The stop-gate probe must
+    # never BLOCK the hammering loop, so the child reads it non-blockingly:
+    # EAGAIN means "still gated", 0 (EOF) means "released".
     discard fcntl(stopR, F_SETFL, fcntl(stopR, F_GETFL, 0) or O_NONBLOCK)
     var published, dropped, done = 0
     let maxRounds = rounds * 8
@@ -699,8 +710,8 @@ proc childMain(childId: int; role: ChildRole; path: string; wantBase: pointer;
           repArm[paWrite] = armRun:
             discard write(devNull, addr rec[0], RecLen)
         else:
-          # THE ROUND TRIP the transport spec forbids: "Publishing MUST NOT add a
-          # round trip. An observation is a one-way append with no reply." Modelled
+          # THE ROUND TRIP this transport forbids: publishing adds no round trip;
+          # an observation is a one-way append with no reply. Modelled
           # at its floor — the four syscalls of send/receive/ack/receive over a real
           # socketpair, with the daemon's own work and its scheduling latency
           # EXCLUDED, so a real completion report costs strictly more than this.
@@ -772,8 +783,8 @@ proc childMain(childId: int; role: ChildRole; path: string; wantBase: pointer;
 
   of crNoDaemon:
     # Nobody has ever registered as a consumer and nobody is draining. Publishing
-    # must still work, must not block, and must not fail — OS-4's "a missing daemon
-    # MUST NOT be reported as an error" at the transport level.
+    # must still work, must not block, and must not fail — a missing daemon is
+    # never reported as an error, here at the transport level.
     var published, dropped = 0
     for i in 0 ..< rounds:
       case ring.publish(mkRec(uint32(childId), uint32(i)))
@@ -812,8 +823,9 @@ proc startPhase(ring: ObsRing; path: string; roles: openArray[ChildRole];
   ## all of them have announced that they attached.
   let n = roles.len
   # `MAP_FIXED` needs a PAGE-ALIGNED address and the page size is a HOST property —
-  # 16 KiB on Apple Silicon, 4 KiB elsewhere. M2 strode by the segment size and got
-  # a silent `EINVAL` for most children; ask, do not assume.
+  # 16 KiB on Apple Silicon, 4 KiB elsewhere. The packed-budget gate first
+  # strode by the segment size and got a silent `EINVAL` for most children; ask,
+  # do not assume.
   let ps = pageSize()
   doAssert ps > 0
   let stride = ((ring.size + ps - 1) div ps) * ps
@@ -868,12 +880,13 @@ proc startPhase(ring: ObsRing; path: string; roles: openArray[ChildRole];
 
 proc awaitAllInside(p: var Phase): uint64 =
   ## Block until EVERY child has announced that it is inside its loop, then return
-  ## the instant that became true. GATE 2 of M2's harness: no child may LEAVE the
-  ## loop until `releaseStop`, so at the returned instant every child is provably
-  ## inside it. Simultaneity is a fact the harness witnessed, not a probability —
-  ## a start barrier ALONE was measured (in M2) to leave 23% of runs with a
-  ## non-overlapping pair, because releasing N blocked readers spreads their wakeups
-  ## over roughly the time a whole child run takes.
+  ## the instant that became true. GATE 2 of the packed-budget harness: no child
+  ## may LEAVE the loop until `releaseStop`, so at the returned instant every
+  ## child is provably inside it. Simultaneity is a fact the harness witnessed,
+  ## not a probability — a start barrier ALONE was measured (in the
+  ## packed-budget gate) to leave 23% of runs with a non-overlapping pair,
+  ## because releasing N blocked readers spreads their wakeups over roughly the
+  ## time a whole child run takes.
   for i in 0 ..< p.nChildren:
     var b: byte
     doAssert readFull(p.insideR, addr b, 1),
@@ -891,9 +904,10 @@ proc releaseStop(p: var Phase) =
 
 proc finishPhase(p: var Phase): seq[ChildReport] =
   ## DRAIN THE REPORT PIPE BEFORE REAPING. Reaping first is the classic pipe
-  ## deadlock, and M2's harness hit it for real — the parent sat in `waitpid` while a
-  ## child sat in `write`. Draining first removes the dependency on pipe capacity
-  ## rather than staying just under whatever it happens to be.
+  ## deadlock, and the packed-budget harness hit it for real — the parent sat in
+  ## `waitpid` while a child sat in `write`. Draining first removes the
+  ## dependency on pipe capacity rather than staying just under whatever it
+  ## happens to be.
   for i in 0 ..< p.nChildren:
     var rep: ChildReport
     doAssert readFull(p.reportR, addr rep, sizeof(rep)),
@@ -928,6 +942,12 @@ proc fmtPm(pm: int): string =
   (if pm < 0: "-" else: "") & $(a div 10) & "." & $(a mod 10) & "%"
 
 # ===========================================================================
+#
+# The two suite names below and the names of cases B, C and D keep their old
+# labels on purpose. nim-shm-queue's known-red classifier
+# (`ci/classify-known-red.sh` and its `tests/known-red` fixtures) matches this
+# suite's real output verbatim and in order. Rename them only together with that
+# classifier, in one change.
 
 when not obsRingSupported:
   suite "M4 gate: portable no-op arm":
@@ -1041,8 +1061,9 @@ else:
     # asserted BEFORE the drop assertions for exactly that reason. The witness is
     # the stronger of the two forms: the instant the parent held every "I am inside
     # the loop" announcement lies inside EVERY child's [start, end] interval, and
-    # `CLOCK_MONOTONIC` is cross-process comparable on one host (M2 confirmed that
-    # empirically with an injected stagger rather than assuming it).
+    # `CLOCK_MONOTONIC` is cross-process comparable on one host (the
+    # packed-budget gate confirmed that empirically with an injected stagger
+    # rather than assuming it).
     var overlapLo = reps[0].startNs
     var overlapHi = reps[0].endNs
     for r in reps:
@@ -1056,7 +1077,7 @@ else:
         check reps[j].startNs < reps[i].endNs
         check reps[i].startNs < reps[j].endNs
 
-    # --- OS-2: THE IDENTITY ------------------------------------------------
+    # --- DROPS COUNTED: THE IDENTITY ----------------------------------------
     check childPublished + childDropped == produced
     check ring.acceptedCount() == childPublished
     check ring.droppedCount() == childDropped
@@ -1114,7 +1135,8 @@ else:
         ownRings[i].detach()
         cleanup(gOwnPaths[i])
     # SATURATE the second ring before forking, so every append in that arm takes the
-    # DROP path. "A full ring must not slow the producer down" is the half of OS-1
+    # DROP path. "A full ring must not slow the producer down" is the half of
+    # "publishing never blocks"
     # that a happy-path benchmark never measures.
     for i in 0'u32 ..< 64'u32:
       discard fullRing.publish(mkRec(99, i))
@@ -1126,7 +1148,7 @@ else:
     # THE MEASURED RINGS MUST NEVER FILL, and that is checked rather than left to
     # arithmetic in a comment. A ring that filled part way through an arm would put
     # the rest of that arm on the much cheaper DROP path and flatter the result —
-    # and the knobs above are swept by whoever verifies this milestone, so the
+    # and the knobs above are swept by whoever verifies this gate, so the
     # invariant has to survive a sweep. Checked here for the shared ring (all three
     # children append to it) and re-checked from the counters afterwards.
     check gPerturbReps * rounds * roles.len <= PerturbCapacity
@@ -1187,10 +1209,11 @@ else:
       check ownRings[i].acceptedCount() == reps[0].published
 
     # --- THE INSTRUMENT CHECKS ITSELF FIRST ---------------------------------
-    # These come BEFORE the OS-1 assertions on purpose, so a run on a machine that
-    # drifted under the measurement names the CAUSE (the estimator is contaminated)
-    # rather than only the symptom (some arm read an implausible number). This is
-    # the ordering phase A already uses for its overlap assertions.
+    # These come BEFORE the perturbation assertions on purpose, so a run on a
+    # machine that drifted under the measurement names the CAUSE (the estimator
+    # is contaminated) rather than only the symptom (some arm read an
+    # implausible number). This is the ordering phase A already uses for its
+    # overlap assertions.
     #
     # (1) THE CONTROL AGREES WITH ITSELF. `paNull` is the baseline loop run a second
     # time, with nothing added, through the IDENTICAL paired-median estimator.
@@ -1212,7 +1235,7 @@ else:
     for a in PerturbArm:
       check armPm[a][0] >= -NoiseFloorLimitPermille
 
-    # --- OS-1 --------------------------------------------------------------
+    # --- publishing does not perturb the producer ---------------------------
     # Both asserted arms are PER-PROCESS, and so are both control arms, so the
     # comparison is like for like: one process's observation against one process's
     # IPC call. The `full` arm is the one the gate's wording is really about — under
@@ -1229,8 +1252,8 @@ else:
     # Without them, `medOwn < limit` could be passing because the limit is
     # unfalsifiable rather than because appending is cheap. Both are LOWER BOUNDS on
     # the socket transport this ring replaces: the first is a bare one-way send with
-    # no peer at all, the second the round trip the spec explicitly forbids, with
-    # the daemon's own work and scheduling excluded.
+    # no peer at all, the second the round trip this transport explicitly
+    # forbids, with the daemon's own work and scheduling excluded.
     check medWrite > PerturbLimitPermille
     check medRtrip > PerturbLimitPermille
     check medRtrip > medOwn * 4
@@ -1261,8 +1284,8 @@ else:
     # one run, 26% in the next). A load-bearing assertion must not rest on that. The
     # rate that produces it is also far beyond anything an execution stream can
     # generate — one observation per EXECUTION, not per microsecond — so it bounds the
-    # substrate, not the design. See the milestone record; reducing it is what M5's
-    # flat combining is for.
+    # substrate, not the design. Reducing it is what the flat-combining arbiter
+    # is for.
     echo "  [B] REPORTED (not asserted): the SAME ring shared by all 3 producers ",
       "costs ", fmtPm(medShared), " -- i.e. ~", shCostNs[shCostNs.len div 2],
       " ns per observation against ~",
@@ -1324,7 +1347,7 @@ else:
     # returned once — on the record that ended the window. Anything above one is a
     # wakeup during the quiet window, which is what this gate forbids.
     check blocked.parks == 1'u64
-    # --- SM-1, consumer side -----------------------------------------------
+    # --- no spinning, consumer side -----------------------------------------
     check blocked.cpuNs < IdleCpuLimitNs
     check blocked.cpuNs * 100 < uint64(heldNs)     # under 1% of the window
     # --- and the control that gives both limits teeth -----------------------
@@ -1363,7 +1386,7 @@ else:
 
     if not syscallCountAvailable():
       echo "  [D] SKIPPED: no in-process kernel syscall counter on this platform. " &
-        "SM-2 must be measured externally here — run `just test-syscalls`."
+        "the zero-syscall fast path must be measured externally here — run `just test-syscalls`."
       check true
       for _ in 0 ..< SignalBurst: discard ring.publish(mkRec(1, 1))
       ph.releaseStop()
@@ -1378,8 +1401,9 @@ else:
 
       # THE CONTROL: the naive implementation that signals on every append. Same
       # burst, same ring geometry, no consumer needed — an unconditional wake is a
-      # syscall whether or not anybody is listening, which is precisely why the
-      # transport spec calls it out.
+      # syscall whether or not anybody is listening, which is precisely why this
+      # design rules it out.
+
       let b0 = unixSyscallCount()
       for i in 0'u32 ..< uint32(SignalBurst):
         discard ctl.publishForcedSignal(mkRec(1, i))

@@ -25,7 +25,7 @@ nim-flags := "--skipParentCfg --skipUserCfg --hints:off --threads:on --warning:B
 # recipe working directory (this file's directory).  Nim's default,
 # `~/.cache/nim/<module>_<d|r>`, is shared by every checkout on the machine.
 nimcache := ".nimcache"
-# `shm-queue-src` is the M4 dependency: the observation ring rides
+# `shm-queue-src` is the observation ring's dependency: the observation ring rides
 # `nim-shm-queue`'s Layer 1 (ticket-CAS append, release-store publish,
 # single-consumer drain, atomic signalled drop counter) rather than growing a
 # second copy of the same MPSC protocol. It is `$SHM_QUEUE_SRC` when that is set,
@@ -153,10 +153,11 @@ test-full-filesystem:
     nim c -r {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_full_filesystem_d {{src-paths}} \
         tests/test_shm_lease_full_filesystem.nim 2>&1 | tee test-logs/test-full-filesystem.log
 
-# Integration: THE M2 GATE. N real processes claim/release multi-dimensional
-# reservations against one shared packed budget, each mapping the segment at a
-# DELIBERATELY DIFFERENT virtual base (MAP_FIXED) — no overcommit, no lost update,
-# total released == total claimed, position independence (SM-7).
+# Integration: THE PACKED-BUDGET GATE. N real processes claim/release
+# multi-dimensional reservations against one shared packed budget, each mapping
+# the segment at a DELIBERATELY DIFFERENT virtual base (MAP_FIXED) — no
+# overcommit, no lost update, total released == total claimed, position
+# independence.
 test-integration:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -164,10 +165,11 @@ test-integration:
     nim c -r {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_multiprocess_d {{src-paths}} \
         tests/test_shm_lease_multiprocess.nim 2>&1 | tee test-logs/test-integration.log
 
-# M3 unit: the futex-class blocking wrapper. Capability record, the KERNEL syscall
-# counter calibrated before it is trusted, SM-2's two fast paths measured at zero
-# with a forced-syscall control, spurious-wakeup tolerance, and the macOS prefault
-# hazard exhibited (an untouched page fails the park with EFAULT).
+# Wait-word unit: the futex-class blocking wrapper. Capability record, the
+# KERNEL syscall counter calibrated before it is trusted, the two fast paths
+# measured at zero with a forced-syscall control, spurious-wakeup tolerance, and
+# the macOS prefault hazard exhibited (an untouched page fails the park with
+# EFAULT).
 test-waitword:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -175,14 +177,15 @@ test-waitword:
     nim c -r {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_waitword_d {{src-paths}} \
         tests/test_shm_lease_waitword.nim 2>&1 | tee test-logs/test-waitword.log
 
-# M3 integration: THE M3 GATE. Real processes at DELIBERATELY DIFFERING virtual
-# bases (MAP_FIXED over one pre-fork PROT_NONE reservation, strided by
-# `sysconf(_SC_PAGESIZE)`): a waiter blocks and a second process wakes it (SM-7 +
-# the inode+offset keying rule), a blocked waiter burns no CPU over a multi-second
-# block while a SPINNING control burns a core (SM-1), the fast path costs zero
-# syscalls in the child too (SM-2), and the process-local scope is shown NOT to be
-# woken cross-process. Takes ~7s, most of it the deliberate multi-second block;
-# `SHM_LEASE_BLOCK_SECONDS` overrides the window.
+# Wait-word integration: THE CROSS-PROCESS WAITING GATE. Real processes at
+# DELIBERATELY DIFFERING virtual bases (MAP_FIXED over one pre-fork PROT_NONE
+# reservation, strided by `sysconf(_SC_PAGESIZE)`): a waiter blocks and a second
+# process wakes it (position independence + the inode+offset keying rule), a
+# blocked waiter burns no CPU over a multi-second block while a SPINNING control
+# burns a core (no spinning), the fast path costs zero syscalls in the child
+# too, and the process-local scope is shown NOT to be woken cross-process. Takes
+# ~7s, most of it the deliberate multi-second block; `SHM_LEASE_BLOCK_SECONDS`
+# overrides the window.
 test-wait-integration:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -226,10 +229,10 @@ test-shm-queue-src:
     nim c -r {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_queue_src_d {{src-paths}} \
         tests/test_shm_queue_src.nim 2>&1 | tee test-logs/test-shm-queue-src.log
 
-# M4 unit: the observation ring. The segment format and its refusals, position
-# independence across two bases, OS-1 (publishing never blocks, never fails, needs
-# no daemon), OS-2 (drops counted, `windowCompleteness` truthful), the kernel
-# syscall counter RE-CALIBRATED before M4 trusts it, and the signalling rule
+# Observation-ring unit: The segment format and its refusals, position
+# independence across two bases, publishing that never blocks, never fails and needs
+# no daemon, drops counted and surfaced (`windowCompleteness` truthful), the kernel
+# syscall counter RE-CALIBRATED before the ring trusts it, and the signalling rule
 # measured at zero syscalls against a signal-on-every-append control.
 test-obsring:
     #!/usr/bin/env bash
@@ -238,16 +241,17 @@ test-obsring:
     nim c -r {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_obsring_d {{src-paths}} \
         tests/test_shm_lease_obsring.nim 2>&1 | tee test-logs/test-obsring.log
 
-# M4 integration: THE M4 GATE. Real producer processes at DELIBERATELY DIFFERING
-# virtual bases saturating a small ring while a throttled consumer drains it
-# (delivered + dropped == produced, exactly, with a DERIVED lower bound on the drop
-# count and no torn records); the per-process cost of observing measured against a
-# no-observation control and against two IPC controls that must exceed the same
-# tolerance; a multi-second quiet window costing ZERO consumer wakeups against a
-# POLLING control that burns thousands of syscalls; and a sustained non-empty ring
-# signalled exactly ONCE. Takes ~4s, most of it the deliberate idle window;
-# `SHM_LEASE_OBS_IDLE_SECONDS` overrides it, `SHM_LEASE_OBS_PRODUCERS` /
-# `SHM_LEASE_OBS_ROUNDS` / `SHM_LEASE_OBS_PERTURB_ROUNDS` the load.
+# Observation-ring integration: THE RING GATE. Real producer processes at
+# DELIBERATELY DIFFERING virtual bases saturating a small ring while a throttled
+# consumer drains it (delivered + dropped == produced, exactly, with a DERIVED
+# lower bound on the drop count and no torn records); the per-process cost of
+# observing measured against a no-observation control and against two IPC
+# controls that must exceed the same tolerance; a multi-second quiet window
+# costing ZERO consumer wakeups against a POLLING control that burns thousands
+# of syscalls; and a sustained non-empty ring signalled exactly ONCE. Takes ~4s,
+# most of it the deliberate idle window; `SHM_LEASE_OBS_IDLE_SECONDS` overrides
+# it, `SHM_LEASE_OBS_PRODUCERS` / `SHM_LEASE_OBS_ROUNDS` /
+# `SHM_LEASE_OBS_PERTURB_ROUNDS` the load.
 test-obs-integration:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -255,17 +259,18 @@ test-obs-integration:
     nim c -r {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_obs_multiprocess_d {{src-paths}} \
         tests/test_shm_lease_obs_multiprocess.nim 2>&1 | tee test-logs/test-obs-integration.log
 
-# M5 unit: THE FLAT-COMBINING ARBITER, against the four constraints MV2 derived
-# BEFORE this code existed (`verification/tla/shm_lease_combine.tla`). One suite per
-# constraint, each with a POSITIVE assertion and — where the mechanism can be switched
-# off — a NEGATIVE CONTROL that switches exactly that one off and requires the damage
-# to appear: an incrementally decremented budget word destroying capacity, a fit test
-# blind to its own proposals overcommitting, a counter-bump publication making wakes
-# exceed grants, and a raise pass without serialisation erasing a collected grant.
-# Also: the commit CAS failing after a steal (Finding 4, executed), the steal
-# detector's two halves shown to be separately load-bearing, `publishGrant`'s
-# inherited precondition refused by construction, and a round measured at ZERO
-# syscalls against a forced-syscall control.
+# Arbiter unit: THE FLAT-COMBINING ARBITER, against the four constraints the
+# combiner model derived BEFORE this code existed
+# (`verification/tla/shm_lease_combine.tla`). One suite per constraint, each
+# with a POSITIVE assertion and — where the mechanism can be switched off — a
+# NEGATIVE CONTROL that switches exactly that one off and requires the damage to
+# appear: an incrementally decremented budget word destroying capacity, a fit
+# test blind to its own proposals overcommitting, a counter-bump publication
+# making wakes exceed grants, and a raise pass without serialisation erasing a
+# collected grant. Also: the commit CAS failing after a steal (Finding 4,
+# executed), the steal detector's two halves shown to be separately
+# load-bearing, `publishGrant`'s inherited precondition refused by construction,
+# and a round measured at ZERO syscalls against a forced-syscall control.
 test-arbiter:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -273,17 +278,18 @@ test-arbiter:
     nim c -r {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_arbiter_d {{src-paths}} \
         tests/test_shm_lease_arbiter.nim 2>&1 | tee test-logs/test-arbiter.log
 
-# M5 integration: THE M5 GATE. Real processes at DELIBERATELY DIFFERING virtual
-# bases, with the ARBITER ROLE MIGRATING BETWEEN THEM — structurally, not by luck:
-# a child does not begin the measured workload until it has personally owned the
-# role, every child's first request is on the board before any round may run, and
-# no child may leave until the parent says all are done. Asserts (a) wakes <=
-# grants under a release that frees capacity for four PARKED waiters, (b) no waiter
-# is ever woken without its answer, and (c) every decision of every committed round
-# is identical to a single-threaded reference implementation replayed in epoch
-# order. Plus the two controls that give those teeth: a single-combiner run of the
-# same workload (ONE owner, same reference agreement — packing unchanged by
-# migration) and a deliberately blind fit test the reference is required to catch.
+# Arbiter integration: THE ARBITER GATE. Real processes at DELIBERATELY
+# DIFFERING virtual bases, with the ARBITER ROLE MIGRATING BETWEEN THEM —
+# structurally, not by luck: a child does not begin the measured workload until
+# it has personally owned the role, every child's first request is on the board
+# before any round may run, and no child may leave until the parent says all are
+# done. Asserts (a) wakes <= grants under a release that frees capacity for four
+# PARKED waiters, (b) no waiter is ever woken without its answer, and (c) every
+# decision of every committed round is identical to a single-threaded reference
+# implementation replayed in epoch order. Plus the two controls that give those
+# teeth: a single-combiner run of the same workload (ONE owner, same reference
+# agreement — packing unchanged by migration) and a deliberately blind fit test
+# the reference is required to catch.
 test-arbiter-integration:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -292,15 +298,16 @@ test-arbiter-integration:
         tests/test_shm_lease_arbiter_multiprocess.nim 2>&1 | \
         tee test-logs/test-arbiter-integration.log
 
-# M6 integration: THE M6 GATE. A large memory claim (8 GiB) is admitted within an
-# ASSERTED BOUND while a 512 MiB small-claim storm runs continuously for the whole
-# of its wait — and the SAME harness FAILS for four other admission policies: the
-# naive packed-CAS loop with no arbiter at all, M5's slot-ordered first fit, arrival
-# order without a reservation, and a reservation handed to the wrong request. The
-# storm's continuity is STRUCTURAL (claimers overlap their reservations, so
-# `held + pending` never dips below the storm's whole demand, and the parent
-# samples the minimum) rather than a matter of scheduling. Takes ~18s, almost all
-# of it the four deliberate starvation deadlines.
+# Anti-starvation integration: THE POLICY GATE. A large memory claim (8 GiB) is
+# admitted within an ASSERTED BOUND while a 512 MiB small-claim storm runs
+# continuously for the whole of its wait — and the SAME harness FAILS for four
+# other admission policies: the naive packed-CAS loop with no arbiter at all,
+# the arbiter's original slot-ordered first fit, arrival order without a
+# reservation, and a reservation handed to the wrong request. The storm's
+# continuity is STRUCTURAL (claimers overlap their reservations, so `held +
+# pending` never dips below the storm's whole demand, and the parent samples the
+# minimum) rather than a matter of scheduling. Takes ~18s, almost all of it the
+# four deliberate starvation deadlines.
 test-starvation:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -309,10 +316,11 @@ test-starvation:
         tests/test_shm_lease_starvation.nim 2>&1 | \
         tee test-logs/test-starvation.log
 
-# EXTERNAL syscall counting for SM-2, the `strace`/`dtruss` half of the milestone's
-# wording. The suite's own SM-2 assertions use the kernel's per-task counter, which
-# is exact and needs no privileges; this recipe is the independent cross-check, and
-# on Linux it is the ONLY route (Linux exposes no cheap in-process counter).
+# EXTERNAL syscall counting for the zero-syscall fast path: the
+# `strace`/`dtruss` cross-check. The suite's own zero-syscall assertions use the
+# kernel's per-task counter, which is exact and needs no privileges; this recipe
+# is the independent cross-check, and on Linux it is the ONLY route (Linux
+# exposes no cheap in-process counter).
 #
 # NOT part of `test`, because it needs a tracer that is frequently unavailable:
 # on macOS `dtrace`/`dtruss` require root AND a SIP configuration that permits
@@ -344,8 +352,8 @@ test-syscalls:
 
 # Deterministic interleavings driven through the schedule hooks at every CAS,
 # publish AND wait/wake site (`-d:shmLeaseScheduleHooks`), including the
-# publish-before-write boundary and M3's publish-vs-park window. These are
-# regression tests, not stress.
+# publish-before-write boundary and the wait word's publish-vs-park window.
+# These are regression tests, not stress.
 test-hooks:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -353,11 +361,12 @@ test-hooks:
     nim c -r {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_hooks_d {{src-paths}} -d:shmLeaseScheduleHooks \
         tests/test_shm_lease_hooks.nim 2>&1 | tee test-logs/test-hooks.log
 
-# M7 RECLAMATION (SM-6): a client killed while holding a reservation has it
-# reclaimed, a LIVE holder never is, and a pid reused by a new process on the same
-# boot breaks neither direction. Real forks, real SIGKILLs, real `kill(pid, 0)`
-# probes; the only constructed thing is which of two REAL start times a stale
-# anchor records, which is what a pid reuse is from the reclaimer's side.
+# RECLAMATION (no leaked capacity): a client killed while holding a reservation
+# has it reclaimed, a LIVE holder never is, and a pid reused by a new process on
+# the same boot breaks neither direction. Real forks, real SIGKILLs, real
+# `kill(pid, 0)` probes; the only constructed thing is which of two REAL start
+# times a stale anchor records, which is what a pid reuse is from the
+# reclaimer's side.
 test-reclaim:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -427,12 +436,12 @@ test-obs-bounded-park:
     nim c -r {{nim-flags}} --nimcache:{{nimcache}}/tests/test_shm_lease_obs_bounded_park_d {{src-paths}} \
         tests/test_shm_lease_obs_bounded_park.nim 2>&1 | tee test-logs/test-obs-bounded-park.log
 
-# THE M7 GATE: SIGKILL at EVERY schedule hook, including mid-combine while holding
-# the arbiter role. Loops over `SchedulePoint` itself — so a seam added later is
-# covered without editing this recipe — and for each one requires the victim to
-# have died BY SIGKILL, admission to recover inside a derived bound, the structure
-# to be intact and the dead client's capacity to come back exactly.
-# `-d:shmLeaseScheduleHooks` because the kill is injected at the hooks.
+# THE KILL-INJECTION GATE: SIGKILL at EVERY schedule hook, including mid-combine
+# while holding the arbiter role. Loops over `SchedulePoint` itself — so a seam
+# added later is covered without editing this recipe — and for each one requires
+# the victim to have died BY SIGKILL, admission to recover inside a derived
+# bound, the structure to be intact and the dead client's capacity to come back
+# exactly. `-d:shmLeaseScheduleHooks` because the kill is injected at the hooks.
 test-kill-injection:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -490,7 +499,7 @@ lint: lint-nim lint-portable-arm
 
 # The portable no-op arm must keep compiling on a platform that has no
 # `mmap(MAP_SHARED)`. Cross-checking against Windows is the cheapest way to prove
-# it, and it is exactly the platform the campaign defers — so this check is what
+# it, and it is exactly the platform this library defers — so this check is what
 # stops the "reports unavailable off Linux/macOS" promise from bit-rotting.
 lint-portable-arm:
     #!/usr/bin/env bash
@@ -533,7 +542,7 @@ lint-nim:
     nim check {{nim-flags}} --nimcache:{{nimcache}}/benchmarks/bench_obsring_check {{src-paths}} benchmarks/bench_obsring.nim 2>&1 | tee -a test-logs/lint-nim.log
     nim check {{nim-flags}} --nimcache:{{nimcache}}/benchmarks/probe_fastpath_check {{src-paths}} benchmarks/probe_fastpath.nim 2>&1 | tee -a test-logs/lint-nim.log
     nim check {{nim-flags}} --nimcache:{{nimcache}}/benchmarks/probe_obs_contention_check {{src-paths}} benchmarks/probe_obs_contention.nim 2>&1 | tee -a test-logs/lint-nim.log
-    # **M8**: all three arms of the preemption study, because two of them are
+    # **The preemption study**: all three arms, because two of them are
     # reached only through a `-d:` flag and an arm nothing checks is an arm that
     # rots. The plain check is the CONTROL build; the two defines are the wall and
     # wall+cpu instruments.
@@ -547,7 +556,7 @@ lint-nim:
         tests/test_shm_lease_hooks.nim 2>&1 | tee -a test-logs/lint-nim.log
 
 # ===========================================================================
-# MV1 + MV2 + MV3 — the FORMAL / weak-memory verification tier (`verification/`).
+# The FORMAL / weak-memory verification tier (`verification/`).
 # ===========================================================================
 #
 # NOT part of `test`: TLC is not in the dev shell, so these recipes pull it from
@@ -558,11 +567,11 @@ lint-nim:
 # Everything in the tier that is runnable on this host.
 verify: verify-tla verify-tla-negative verify-litmus
 
-# TLA+/TLC over the shipped protocol models — MV1's CLAIM and WAIT (gate items
-# (a) and (b)) — and over TWO protocols modelled BEFORE the code that must obey
-# them: MV2's flat-combining COMBINER (before M5) and MV3's per-entry SEQLOCK for
-# the published aggregate table (before M13b). Every invariant must HOLD and
-# every liveness property must hold.
+# TLA+/TLC over the shipped protocol models — the CLAIM model and the WAIT
+# model — and over TWO protocols modelled BEFORE the code that must obey them:
+# the flat-combining COMBINER (before the arbiter existed) and the per-entry
+# SEQLOCK for the published aggregate table (before the table is implemented).
+# Every invariant must HOLD and every liveness property must hold.
 verify-tla:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -583,16 +592,16 @@ verify-tla:
     echo "=== (b) WAIT protocol: the same, with a seq-cst fence after the bump ==="
     nix shell nixpkgs#tlaplus --command \
         tlc -workers 4 -config shm_lease_wait_tso_fence_MC.cfg shm_lease_wait_MC.tla
-    echo "=== MV2 COMBINER: role, round, grants, release, STEAL; death at every step ==="
+    echo "=== COMBINER: role, round, grants, release, STEAL; death at every step ==="
     nix shell nixpkgs#tlaplus --command \
         tlc -workers 4 -config shm_lease_combine_MC.cfg shm_lease_combine_MC.tla
-    echo "=== MV2 COMBINER: the FALSE-POSITIVE STEAL -- descheduled, stolen from, resumed ==="
+    echo "=== COMBINER: the FALSE-POSITIVE STEAL -- descheduled, stolen from, resumed ==="
     nix shell nixpkgs#tlaplus --command \
         tlc -workers 4 -config shm_lease_combine_stall_MC.cfg shm_lease_combine_MC.tla
-    echo "=== MV2 COMBINER: TWO faults, so the recovering round may itself be abandoned ==="
+    echo "=== COMBINER: TWO faults, so the recovering round may itself be abandoned ==="
     nix shell nixpkgs#tlaplus --command \
         tlc -workers 4 -config shm_lease_combine_f2_MC.cfg shm_lease_combine_MC.tla
-    echo "=== MV2 COMBINER: SAFETY under an arbitrarily wrong steal detector ==="
+    echo "=== COMBINER: SAFETY under an arbitrarily wrong steal detector ==="
     # `-deadlock` DISABLES deadlock checking. It is correct here and only here:
     # this configuration deliberately runs the epoch counter to its bound (see
     # `shm_lease_combine_livelock_MC.cfg`, which is required to fail on exactly
@@ -600,45 +609,47 @@ verify-tla:
     nix shell nixpkgs#tlaplus --command \
         tlc -workers 4 -deadlock -config shm_lease_combine_live_MC.cfg \
             shm_lease_combine_MC.tla
-    echo "=== M6 ADMISSION POLICY: arrival order + one reservation head ==="
+    echo "=== ANTI-STARVATION ADMISSION POLICY: arrival order + one reservation head ==="
     # The LIVENESS tier. `shm_lease_combine` says nothing about WHICH pending
-    # request a round decides in favour of, because M5's policy was first fit;
-    # M6 adds a policy whose whole content is a liveness property, so it gets its
-    # own model rather than an extension that would multiply MV2's 1.3M-state
-    # graph by a fairness-checked temporal property. `LargeAdmitted` (SM-4) and
+    # request a round decides in favour of, because the arbiter's original policy
+    # was first fit; the anti-starvation policy's whole content is a liveness
+    # property, so it gets its own model rather than an extension that would
+    # multiply the combiner model's 1.3M-state graph by a fairness-checked temporal
+    # property. `LargeAdmitted` (eventual admission of the large claim) and
     # `SmallsKeepGoing` (the cure is not permanent underutilization) must BOTH
     # hold; the three policy mutations below must break the first.
     nix shell nixpkgs#tlaplus --command \
         tlc -workers 4 -config shm_lease_admit_MC.cfg shm_lease_admit_MC.tla
-    echo "=== M7 RESERVATION + COMBINE + DEATH + RECLAMATION, in ONE model ==="
-    # THE MODEL M6's `:deferred:` (4) SAID WAS OWED BEFORE M7. `shm_lease_admit`
+    echo "=== RECLAMATION: RESERVATION + COMBINE + DEATH, in ONE model ==="
+    # THE MODEL RECORDED AS OWED BEFORE RECLAMATION WAS BUILT. `shm_lease_admit`
     # has the reservation but no role, no steal and no death; `shm_lease_combine`
     # has all of those but no release and no requeue — so a reservation
     # interacting with a combiner that dies mid-round was checked by NEITHER.
-    # This configuration checks it, and adds M7's own two safety rules: nothing a
-    # LIVE process holds is ever taken from it, and what is genuinely consumed
-    # never exceeds the machine.
+    # This configuration checks it, and adds reclamation's own two safety rules:
+    # nothing a LIVE process holds is ever taken from it, and what is genuinely
+    # consumed never exceeds the machine.
     nix shell nixpkgs#tlaplus --command \
         tlc -workers 4 -config shm_lease_reclaim_MC.cfg shm_lease_reclaim_MC.tla
-    echo "=== MV3 SEQLOCK: the published aggregate table, modelled BEFORE M13b ==="
-    # MV3, and it is MV2's precedent applied again: `shm_lease_seqlock.tla`
-    # describes NOTHING in `../src`. It is a constraint on what M13b may be
-    # written as. `NoTornRead` is the gate's sentence transcribed;
+    echo "=== SEQLOCK: the published aggregate table, modelled BEFORE the table is implemented ==="
+    # The combiner model's precedent applied again: `shm_lease_seqlock.tla`
+    # describes NOTHING in `../src`. It is a constraint on what the table may be
+    # written as. `NoTornRead` (every value a reader returns is some single writer
+    # round's complete payload) is transcribed directly;
     # `ReaderTerminates` is reader termination under a writer that eventually
     # stops; `WriterAlwaysEnabled` is "a writer never blocks on a reader" as a
     # state predicate. `AcceptedMatchesCounter` is sharper than the gate asks
     # for and is what surfaced the counter-width finding.
     nix shell nixpkgs#tlaplus --command \
         tlc -workers 4 -config shm_lease_seqlock_MC.cfg shm_lease_seqlock_MC.tla
-    echo "=== MV3 SEQLOCK: a WIDER entry -- three payload words, not two ==="
+    echo "=== SEQLOCK: a WIDER entry -- three payload words, not two ==="
     # A three-word entry has a tear shape a two-word one does not: first and
     # last word from the new round with the middle word from the old. The
     # published table carries several counters per key, so this is the shape
-    # M13b actually has rather than a bigger number.
+    # the table actually has rather than a bigger number.
     nix shell nixpkgs#tlaplus --command \
         tlc -workers 4 -config shm_lease_seqlock_wide_MC.cfg \
             shm_lease_seqlock_MC.tla
-    echo "=== MV3 SEQLOCK: the writer finishes with readers given NO FAIRNESS ==="
+    echo "=== SEQLOCK: the writer finishes with readers given NO FAIRNESS ==="
     # THE STRONG FORM OF "a writer never blocks on a reader". `SpecWriterOnly`
     # gives weak fairness to the writer alone, so TLC must consider behaviours
     # in which a reader takes one step and then never takes another -- stopped
@@ -648,7 +659,7 @@ verify-tla:
     nix shell nixpkgs#tlaplus --command \
         tlc -workers 4 -config shm_lease_seqlock_writeronly_MC.cfg \
             shm_lease_seqlock_MC.tla
-    echo "=== MV2 COMBINER: Finding 4's mutation vs. every NON-GHOST invariant ==="
+    echo "=== COMBINER: Finding 4's mutation vs. every NON-GHOST invariant ==="
     # GREEN ON PURPOSE, and it is what keeps Finding 4 from overstating itself.
     # `shm_lease_combine_unfenced_MC.cfg` is REQUIRED to violate `NeverBoth` on
     # these same constants; this run asks whether the half-applied round then
@@ -672,14 +683,14 @@ verify-tla-negative:
     expect_violation() {
       local label="$1"; shift
       echo "--- MUST VIOLATE: $label"
-      if nix shell nixpkgs#tlaplus --command tlc -workers 4 "$@" > /tmp/mv1-neg.log 2>&1; then
+      if nix shell nixpkgs#tlaplus --command tlc -workers 4 "$@" > /tmp/shm-lease-negative-control.log 2>&1; then
         echo "FAIL: TLC found NO error, but this configuration must produce one."
         echo "      ($label)"
-        tail -20 /tmp/mv1-neg.log
+        tail -20 /tmp/shm-lease-negative-control.log
         return 1
       fi
-      grep -E "Error: (Invariant|Deadlock|Temporal)" /tmp/mv1-neg.log | head -2
-      grep -E "distinct states found" /tmp/mv1-neg.log | tail -1
+      grep -E "Error: (Invariant|Deadlock|Temporal)" /tmp/shm-lease-negative-control.log | head -2
+      grep -E "distinct states found" /tmp/shm-lease-negative-control.log | tail -1
     }
     expect_violation "non-vacuity: refusal + rollback + lost CAS + grant all occur" \
         -config shm_lease_claim_MC_probe.cfg shm_lease_claim_MC.tla
@@ -697,91 +708,91 @@ verify-tla-negative:
         -config shm_lease_wait_overwrite_MC.cfg shm_lease_wait_MC.tla
     expect_violation "FINDING: store-load reorder on the bump/waiters pair -> LOST WAKEUP" \
         -deadlock -config shm_lease_wait_tso_MC.cfg shm_lease_wait_MC.tla
-    expect_violation "MV2 non-vacuity: acquire+steal+die mid-round+discard+complete-by-other" \
+    expect_violation "combiner non-vacuity: acquire+steal+die mid-round+discard+complete-by-other" \
         -config shm_lease_combine_MC_probe.cfg shm_lease_combine_MC.tla
-    expect_violation "MV2 non-vacuity: stolen from while descheduled, then RESUMED and fenced" \
+    expect_violation "combiner non-vacuity: stolen from while descheduled, then RESUMED and fenced" \
         -config shm_lease_combine_resume_probe.cfg shm_lease_combine_MC.tla
-    expect_violation "MV2 non-vacuity: death BETWEEN the payload store and the value bump" \
+    expect_violation "combiner non-vacuity: death BETWEEN the payload store and the value bump" \
         -config shm_lease_combine_pub_probe.cfg shm_lease_combine_MC.tla
-    expect_violation "MV2 mutation: NO steal protocol -> admission WEDGED for every process" \
+    expect_violation "combiner mutation: NO steal protocol -> admission WEDGED for every process" \
         -config shm_lease_combine_nosteal_MC.cfg shm_lease_combine_MC.tla
-    expect_violation "M7 non-vacuity: a combiner DEAD mid-round while a RESERVATION stands" \
+    expect_violation "reclamation non-vacuity: a combiner DEAD mid-round while a RESERVATION stands" \
         -config shm_lease_reclaim_probe.cfg shm_lease_reclaim_MC.tla
-    expect_violation "M7 non-vacuity: the reaper is actually exercised" \
+    expect_violation "reclamation non-vacuity: the reaper is actually exercised" \
         -config shm_lease_reclaim_reap_probe.cfg shm_lease_reclaim_MC.tla
-    expect_violation "M7 mutation: NO RECLAMATION -> a dead client's capacity is leaked FOREVER" \
+    expect_violation "reclamation mutation: NO RECLAMATION -> a dead client's capacity is leaked FOREVER" \
         -deadlock -config shm_lease_reclaim_noreclaim_MC.cfg shm_lease_reclaim_MC.tla
-    expect_violation "M7 mutation: reclamation fires on a LIVE holder -> REAL OVERCOMMIT" \
+    expect_violation "reclamation mutation: reclamation fires on a LIVE holder -> REAL OVERCOMMIT" \
         -config shm_lease_reclaim_live_MC.cfg shm_lease_reclaim_MC.tla
-    expect_violation "M7 mutation: no steal + a reservation standing -> admission WEDGED" \
+    expect_violation "reclamation mutation: no steal + a reservation standing -> admission WEDGED" \
         -deadlock -config shm_lease_reclaim_nosteal_MC.cfg shm_lease_reclaim_MC.tla
-    expect_violation "MV2 mutation: published value is a COUNTER BUMP -> DOUBLE GRANT on steal" \
+    expect_violation "combiner mutation: published value is a COUNTER BUMP -> DOUBLE GRANT on steal" \
         -config shm_lease_combine_counter_MC.cfg shm_lease_combine_MC.tla
     # `NoDoubleGrant`'s witness here is a RE-GRANT OF AN ALREADY-COLLECTED
     # request, not an overwrite of an unread one -- the overwrite case cannot
     # violate this invariant and is witnessed by `GrantCoherent`. See Finding 3.
-    expect_violation "MV2 mutation: slot NOT serialised -> ALREADY-COLLECTED request GRANTED AGAIN" \
+    expect_violation "combiner mutation: slot NOT serialised -> ALREADY-COLLECTED request GRANTED AGAIN" \
         -config shm_lease_combine_noserial_MC.cfg shm_lease_combine_MC.tla
-    expect_violation "MV2 FINDING 6: budget word incrementally decremented -> CAPACITY DESTROYED" \
+    expect_violation "combiner FINDING 6: budget word incrementally decremented -> CAPACITY DESTROYED" \
         -config shm_lease_combine_budget_MC.cfg shm_lease_combine_MC.tla
-    expect_violation "MV2 FINDING 4: commit resolved in a DIFFERENT word from the role transfer" \
+    expect_violation "combiner FINDING 4: commit resolved in a DIFFERENT word from the role transfer" \
         -config shm_lease_combine_unfenced_MC.cfg shm_lease_combine_MC.tla
-    expect_violation "MV2 FINDING 5: unsound steal detector -> UNBOUNDED role churn" \
+    expect_violation "combiner FINDING 5: unsound steal detector -> UNBOUNDED role churn" \
         -config shm_lease_combine_livelock_MC.cfg shm_lease_combine_MC.tla
-    expect_violation "MV2 mutation: round's fit test blind to its own grants -> OVERCOMMIT" \
+    expect_violation "combiner mutation: round's fit test blind to its own grants -> OVERCOMMIT" \
         -config shm_lease_combine_fit_MC.cfg shm_lease_combine_MC.tla
-    expect_violation "M6 non-vacuity: the reservation really does REFUSE a request that fits" \
+    expect_violation "anti-starvation non-vacuity: the reservation really does REFUSE a request that fits" \
         -config shm_lease_admit_probe.cfg shm_lease_admit_MC.tla
-    expect_violation "M6 mutation: M5's policy (slot order, no reservation) -> LARGE CLAIM STARVES" \
+    expect_violation "anti-starvation mutation: the arbiter's original policy (slot order, no reservation) -> LARGE CLAIM STARVES" \
         -config shm_lease_admit_firstfit_MC.cfg shm_lease_admit_MC.tla
-    expect_violation "M6 mutation: arrival order WITHOUT the reservation -> LARGE CLAIM STARVES" \
+    expect_violation "anti-starvation mutation: arrival order WITHOUT the reservation -> LARGE CLAIM STARVES" \
         -config shm_lease_admit_noreserve_MC.cfg shm_lease_admit_MC.tla
-    expect_violation "M6 mutation: the reservation given to the WRONG request -> LARGE CLAIM STARVES" \
+    expect_violation "anti-starvation mutation: the reservation given to the WRONG request -> LARGE CLAIM STARVES" \
         -config shm_lease_admit_slotorder_MC.cfg shm_lease_admit_MC.tla
     echo "--- the safety half of the no-enforcement mutation MUST still hold:"
-    expect_violation "MV3 non-vacuity: odd seq, a failed re-check, a TORN raw snapshot, a mid-round load, and a completed read all occur" \
+    expect_violation "seqlock non-vacuity: odd seq, a failed re-check, a TORN raw snapshot, a mid-round load, and a completed read all occur" \
         -config shm_lease_seqlock_MC_probe.cfg shm_lease_seqlock_MC.tla
-    expect_violation "MV3 non-vacuity: a reader's OWN payload loads really do straddle a writer round" \
+    expect_violation "seqlock non-vacuity: a reader's OWN payload loads really do straddle a writer round" \
         -config shm_lease_seqlock_torn_probe.cfg shm_lease_seqlock_MC.tla
     # THE GATE'S NAMED CONTROL: "the model with the reader's retry removed MUST
     # violate no-torn-read". Everything else about the structure still works.
-    expect_violation "MV3 MUTATION: the reader's retry removed -> torn read accepted" \
+    expect_violation "seqlock MUTATION: the reader's retry removed -> torn read accepted" \
         -config shm_lease_seqlock_noretry_MC.cfg shm_lease_seqlock_MC.tla
-    expect_violation "MV3 MUTATION: the bump-to-even issued BEFORE the payload stores -> torn read" \
+    expect_violation "seqlock MUTATION: the bump-to-even issued BEFORE the payload stores -> torn read" \
         -config shm_lease_seqlock_unfenced_MC.cfg shm_lease_seqlock_MC.tla
-    expect_violation "MV3 MUTATION: the reader's SECOND seq load hoisted above its payload loads -> torn read" \
+    expect_violation "seqlock MUTATION: the reader's SECOND seq load hoisted above its payload loads -> torn read" \
         -config shm_lease_seqlock_hoist_MC.cfg shm_lease_seqlock_MC.tla
-    expect_violation "MV3 MUTATION: the reader keeps the comparison and drops the ODD test -> torn read" \
+    expect_violation "seqlock MUTATION: the reader keeps the comparison and drops the ODD test -> torn read" \
         -config shm_lease_seqlock_noparity_MC.cfg shm_lease_seqlock_MC.tla
     # FINDING 7. Nothing is deleted and nothing is reordered: the counter merely
-    # WRAPS, which the structures spec never forbids because it never states a
+    # WRAPS, which the table's design never forbids because it never states a
     # width. `s2 == s1` stops being evidence of stability the moment the counter
     # can return to a value it has left.
-    expect_violation "MV3 FINDING: a counter that WRAPS under a descheduled reader -> torn read (ABA)" \
+    expect_violation "seqlock FINDING: a counter that WRAPS under a descheduled reader -> torn read (ABA)" \
         -config shm_lease_seqlock_wrap_MC.cfg shm_lease_seqlock_MC.tla
     # These two are what make `shm_lease_seqlock_writeronly_MC.cfg` evidence
     # rather than a property of the transcription: with the coupling introduced,
     # the writer really can be blocked, for an instant and then forever.
-    expect_violation "MV3 MUTATION: a writer that waits for in-flight readers is BLOCKABLE (safety)" \
+    expect_violation "seqlock MUTATION: a writer that waits for in-flight readers is BLOCKABLE (safety)" \
         -config shm_lease_seqlock_wblock_MC.cfg shm_lease_seqlock_MC.tla
-    expect_violation "MV3 MUTATION: ...and WEDGED forever by a reader that stops between its two seq loads (liveness)" \
+    expect_violation "seqlock MUTATION: ...and WEDGED forever by a reader that stops between its two seq loads (liveness)" \
         -config shm_lease_seqlock_wblock_live_MC.cfg shm_lease_seqlock_MC.tla
 
     nix shell nixpkgs#tlaplus --command tlc -workers 4 \
         -config shm_lease_claim_ord_nocheck_safety_MC.cfg shm_lease_claim_ord_MC.tla
 
-# herd7 litmus tests (MV1 gate item (c), extended by MV3): the ordering pairs the
-# structures depend
-# on, under the C11, x86-TSO and AArch64 memory models. This is the tier that
+# herd7 litmus tests (the memory-ordering check for the claim and wait
+# protocols, extended by the seqlock model): the ordering pairs the structures
+# depend on, under the C11, x86-TSO and AArch64 memory models. This is the tier that
 # settles what TLC structurally cannot — TLC explores sequentially-consistent
 # interleavings and does not model reordering.
 #
 # The runner CHECKS EVERY VERDICT rather than printing output, and nine of the
 # twenty-eight tests are required to be ALLOWED (they are the controls that make
-# the Forbidden verdicts mean something, plus the `:first_target:` defect itself,
+# the Forbidden verdicts mean something, plus the lost-wakeup defect itself,
 # which is kept as the "before" half of its own regression barrier now that the
-# fix has landed, plus MV3's four relaxed seqlock controls, which its gate
-# requires by name).
+# fix has landed, plus the four relaxed seqlock controls, which the seqlock
+# model requires by name).
 #
 # nixpkgs has NO herdtools7 on aarch64-darwin under any attribute, so
 # `verification/litmus/get-herd7.sh` builds it through opam against the nixpkgs
@@ -811,7 +822,8 @@ format-nim:
     fi
 
 # Benchmarks: uncontended and contended claim/release cost. Numbers here are the
-# POC's own self-contained measurement; the socket comparison is campaign M1/M8,
+# POC's own self-contained measurement; the socket comparison (the socket-daemon
+# baseline and the preemption study's verdict) is elsewhere,
 # which needs a real build and is deliberately NOT a dependency of this repo.
 bench:
     @mkdir -p test-logs
@@ -825,7 +837,7 @@ bench:
         -o:test-logs/probe_obs_contention benchmarks/probe_obs_contention.nim
 
 # ===========================================================================
-# M8 — THE PREEMPTION STUDY. Deliberately NOT part of `bench`.
+# THE PREEMPTION STUDY. Deliberately NOT part of `bench`.
 # ===========================================================================
 #
 # It takes minutes rather than seconds (it injects real CPU oversubscription and

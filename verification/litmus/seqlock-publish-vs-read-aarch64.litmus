@@ -1,6 +1,7 @@
 AArch64 seqlock-publish-vs-read-aarch64
 (*
- * MV3 PAIR (a) ON THE HARDWARE MODEL THE DAEMON AND ITS CLIENTS ACTUALLY RUN ON.
+ * SEQLOCK PAIR (a) ON THE HARDWARE MODEL THE DAEMON AND ITS CLIENTS ACTUALLY
+ * RUN ON.
  *
  * The bump back to EVEN is a RELEASE store -> STLR; the reader's first seq load
  * is an ACQUIRE load -> LDAR. The payload stores and loads are plain.

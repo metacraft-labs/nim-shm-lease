@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run every nim-shm-lease litmus test under herd7 and CHECK ITS VERDICT
-# (MV1 gate item (c)).
+# (the litmus half of the formal verification tier).
 #
 # This is not a "look at the output" script. Every test below has a REQUIRED
 # verdict and the script fails if any test does not produce it, because half of
@@ -37,7 +37,7 @@ expect_never=(
   header-magic-publish-aarch64
   # The RMW atomicity the whole claim design assumes.
   budget-cas-atomicity
-  # THE :first_target: FIX, AS SHIPPED. These three pin the pair that
+  # THE FIRST ORDERING TARGET'S FIX, AS SHIPPED. These three pin the pair that
   # `src/shm_lease/waitword.nim` is INTENDED to compile to (release store, seq-cst
   # fence in `wakeAll`, seq-cst load of `waiters`; waiter unfenced), under all
   # three models.
@@ -59,11 +59,12 @@ expect_never=(
   grant-bump-vs-waiters-aarch64
   # The same relaxed message passing that is BUGGY on ARM is invisible on x86.
   grant-payload-publish-x86-RELAXED-control
-  # ---- MV3: THE PUBLISHED AGGREGATE TABLE'S SEQLOCK, modelled before M13b
-  # writes it. Two pairs, three memory models each, shipped shape and relaxed
-  # control -- twelve verdicts, and the gate asks for them PER MODEL rather than
-  # as one summary, because M3's lost wakeup was Forbidden on ARMv8 and Allowed
-  # on the other two and a summary would have hidden it.
+  # ---- THE SEQLOCK MODEL: THE PUBLISHED AGGREGATE TABLE'S SEQLOCK, modelled
+  # before the table is implemented. Two pairs, three memory models each,
+  # shipped shape and relaxed control -- twelve verdicts, and the gate asks for
+  # them PER MODEL rather than as one summary, because the wait word's lost
+  # wakeup was Forbidden on ARMv8 and Allowed on the other two and a summary
+  # would have hidden it.
   #
   # PAIR (a): the writer's payload stores against its bump-to-even, versus the
   # reader's seq load against its payload loads. The publish direction.
@@ -87,21 +88,21 @@ expect_sometimes=(
   # Controls: these MUST be allowed, or the "Never" verdicts above came for free.
   grant-payload-publish-RELAXED-control
   grant-payload-publish-aarch64-RELAXED-control
-  # THE :first_target: FINDING, now FIXED in the source but KEPT here: these two
-  # pin the DEFECTIVE shape (release store, no fence, seq-cst load of `waiters`),
-  # which C11 and x86-TSO both permit to lose a wakeup. They are what stops the
-  # `-FENCED-fix` and `-x86-FENCED` Never verdicts above from being free: the two
-  # pairs differ by one instruction and the verdicts differ with them.
-  # See ../README.md "Finding 2".
+  # THE FIRST ORDERING TARGET'S FINDING, now FIXED in the source but KEPT here:
+  # these two pin the DEFECTIVE shape (release store, no fence, seq-cst load of
+  # `waiters`), which C11 and x86-TSO both permit to lose a wakeup. They are
+  # what stops the `-FENCED-fix` and `-x86-FENCED` Never verdicts above from
+  # being free: the two pairs differ by one instruction and the verdicts differ
+  # with them. See ../README.md "Finding 2".
   grant-bump-vs-waiters
   grant-bump-vs-waiters-x86
   # And the fence must be on the PUBLISHER: fencing only the waiter leaves the
   # lost wakeup reachable. This is what licenses the shipped asymmetry (no fence
   # in `waitOn`) instead of copying obsring's both-sides pairing by reflex.
   grant-bump-vs-waiters-WAITER-FENCE-ONLY-control
-  # ---- MV3's REQUIRED-TO-FAIL CONTROLS, and the tier is not evidence without
-  # them: the gate says "a relaxed variant of EACH pair MUST produce the torn
-  # read under at least one of C11/ARMv8". Both pairs, both models, four files.
+  # ---- THE SEQLOCK MODEL'S REQUIRED-TO-FAIL CONTROLS, and the tier is not
+  # evidence without them: a relaxed variant of EACH pair must produce the torn
+  # read under at least one of C11/ARMv8. Both pairs, both models, four files.
   seqlock-publish-vs-read-RELAXED-control
   seqlock-publish-vs-read-aarch64-RELAXED-control
   # The reader-side one is the sharper of the two: its WRITER IS FULLY FENCED,

@@ -1,19 +1,19 @@
-## `nim-shm-lease` **M5** — the FLAT-COMBINING ARBITER, with grant-then-wake.
+## `nim-shm-lease` — the FLAT-COMBINING ARBITER, with grant-then-wake.
 ##
 ## Flat combining puts the admission policy in shared memory, and structural
-## crash safety is where the real design work is. The M5 gate lives in
+## crash safety is where the real design work is. The arbiter's gate lives in
 ## `tests/test_shm_lease_arbiter_multiprocess.nim`.
 ##
 ## **THIS PROTOCOL WAS MODELLED BEFORE IT WAS WRITTEN.** `verification/tla/
-## shm_lease_combine.tla` (MV2) is a TLA+ model of exactly this arbiter — role
-## acquisition, the round, publication, release, the STEAL path, and death at
-## every program counter — and it is the specification this module implements, not
-## background reading. Every structural decision below cites the configuration that
-## fails without it. Where a reading of this code and the model disagree, the model
-## is right and this comment is the bug.
+## shm_lease_combine.tla` (the combiner model) is a TLA+ model of exactly this
+## arbiter — role acquisition, the round, publication, release, the STEAL path,
+## and death at every program counter — and it is the specification this module
+## implements, not background reading. Every structural decision below cites the
+## configuration that fails without it. Where a reading of this code and the
+## model disagree, the model is right and this comment is the bug.
 ##
 ## ===========================================================================
-## THE FOUR CONSTRAINTS MV2 DERIVED, AND WHERE EACH ONE LIVES HERE
+## THE FOUR CONSTRAINTS THE COMBINER MODEL DERIVED, AND WHERE EACH LIVES HERE
 ## ===========================================================================
 ##
 ## 1. **Commit and role transfer resolve in a SINGLE CAS on a SINGLE word.**
@@ -24,9 +24,9 @@
 ##    store on the sequence word — is `shm_lease_combine_unfenced_MC.cfg`, which
 ##    violates `NeverBoth` on a 13-state trace: a descheduled combiner is stolen
 ##    from, resumed, and commits a round the stealer had already discarded.
-##    MV2 states the necessary condition as a LAYOUT constraint: either reserved
-##    word may carry it, but the commit must not land in a word the steal did not
-##    touch. This module puts the flag in the role word (bit 63).
+##    The model states the necessary condition as a LAYOUT constraint: either
+##    reserved word may carry it, but the commit must not land in a word the
+##    steal did not touch. This module puts the flag in the role word (bit 63).
 ##
 ## 2. **The budget word is a CACHE derived from the stamped ledger, never
 ##    incrementally decremented.** `refreshBudgetCache` recomputes
@@ -51,18 +51,18 @@
 ## 4. **The steal detector needs the anchor check AND a bounded timeout.**
 ##    `stealVerdict` fires immediately when the role owner's boot+pid+start-time
 ##    anchor says it is gone, and otherwise only after the role word has been
-##    observed UNCHANGED for `stealAfterNs`. MV2 proved the division of labour:
-##    with an arbitrarily wrong detector (`StealFromLive = TRUE`) every safety
-##    invariant still holds over 1,325,806 states — the epoch stamps buy safety —
-##    while `shm_lease_combine_livelock_MC.cfg` violates `EpochBoundNotBinding`,
-##    i.e. an unsound detector costs LIVENESS through unbounded role churn. So an
-##    early fire is a wasted round, never a corruption, and the anchor check is
-##    what stops the churn.
+##    observed UNCHANGED for `stealAfterNs`. The model proved the division of
+##    labour: with an arbitrarily wrong detector (`StealFromLive = TRUE`) every
+##    safety invariant still holds over 1,325,806 states — the epoch stamps buy
+##    safety — while `shm_lease_combine_livelock_MC.cfg` violates
+##    `EpochBoundNotBinding`, i.e. an unsound detector costs LIVENESS through
+##    unbounded role churn. So an early fire is a wasted round, never a
+##    corruption, and the anchor check is what stops the churn.
 ##
-## Plus the design rule MV2 found while debugging its own drafts, and it is not
-## obvious: **the recovery predicate and the waiter's wake predicate must be the
-## SAME predicate — the VALUE word.** `workPending` (does this round have anything
-## to do?) and `answerArrived` (may this waiter stop waiting?) are both
+## Plus the design rule the model found while debugging its own drafts, and it
+## is not obvious: **the recovery predicate and the waiter's wake predicate must
+## be the SAME predicate — the VALUE word.** `workPending` (does this round have
+## anything to do?) and `answerArrived` (may this waiter stop waiting?) are both
 ## `value != baseVal` on the same u32. Testing the ledger instead deadlocks the
 ## model in 157 states (a combiner that decided everything and committed nothing
 ## leaves no survivor able to see work); testing the payload deadlocks it in 711
@@ -84,8 +84,8 @@
 ##
 ## COMBINE SEQUENCE (`LhOffReserved3`, one u64, MONOTONE): the highest COMMITTED
 ##   epoch. A ledger entry is EFFECTIVE iff its stamp is `<= cseq`, so this single
-##   word is both the durable record of "was this round applied" that the transport
-##   spec asks for and the switch that makes a whole round take effect at once.
+##   word is both the durable record of "was this round applied" that recovery
+##   needs and the switch that makes a whole round take effect at once.
 ##
 ## PER-SLOT LEDGER ENTRY (`RqOffLedger`, one u64): `[epoch:0..55][decision:56..63]`.
 ##   EVERY mutation of it is a CAS whose expected value carries an epoch, which is
@@ -119,10 +119,12 @@
 ## WHAT THIS MODULE IS NOT, AND THE TWO PLACES IT LEAVES THE MODEL
 ## ===========================================================================
 ##
-## **ANTI-STARVATION (M6) IS IMPLEMENTED, AND IT IS TWO RULES.** The scan used to
+## **ANTI-STARVATION IS IMPLEMENTED, AND IT IS TWO RULES.** The scan used to
 ## be ascending slot order, first fit, which starves a large request behind a
-## stream of small ones — `RunQuota-Shared-Memory-Transport.md` §2, and the reason
-## that spec calls this a correctness gate rather than a fairness preference.
+## stream of small ones: whoever arrives first and happens to fit is admitted, so a
+## large claim can wait forever while small ones keep taking the capacity it needs.
+## That is a correctness defect rather than a fairness preference, because a build
+## whose large action never runs never finishes.
 ## What replaces it:
 ##
 ##   * **ORDER — the scan runs in ARRIVAL ORDER**, ascending ticket
@@ -134,14 +136,15 @@
 ##     is decided against `capacity - held - proposed - reserved`, so a small claim
 ##     arriving behind a blocked large one CANNOT take the capacity the large one
 ##     is waiting for. This is the "hold capacity idle for a large pending claim
-##     instead of spending it on a small one" the transport spec §2 asks for.
+##     instead of spending it on a small one" that bounded waiting requires.
 ##
 ## **AT MOST ONE HEAD PER ROUND, AND THAT BOUND IS THE WHOLE ANTI-DEADLOCK
 ## ARGUMENT.** Reserving for every blocked request would let the reservations sum
 ## past the capacity and stop admission dead — the cure becoming a worse disease.
 ## One head means the reserved amount is at most one request's `want`, and the
-## capacity beyond it stays available to everybody: measured in the M6 gate as
-## small claims continuing to be granted while the head waits.
+## capacity beyond it stays available to everybody: measured in the
+## anti-starvation gate as small claims continuing to be granted while the head
+## waits.
 ##
 ## WHY THIS BOUNDS THE WAIT, stated as the argument it is rather than as a claim.
 ## Let R be the head at time t0. From t0 on, every grant satisfies
@@ -164,27 +167,32 @@
 ## time and that small-claim throughput RECOVERS afterwards.
 ##
 ## THREE NEGATIVE CONTROLS, one per mechanism plus the pair (see
-## `ArbiterMutation`): `amFirstFit` is M5's policy exactly, `amSlotOrder` keeps the
-## reservation but hands it to the wrong request, and `amNoReserve` keeps arrival
-## order but holds nothing idle. All three STARVE the large claim in the M6 gate,
+## `ArbiterMutation`): `amFirstFit` is the arbiter's original policy exactly,
+## `amSlotOrder` keeps the reservation but hands it to the wrong request, and
+## `amNoReserve` keeps arrival order but holds nothing idle. All three STARVE the
+## large claim in the anti-starvation gate,
 ## structurally rather than probabilistically.
 ##
-## **NO RECLAMATION (M7).** A client that dies holding a grant leaves the grant in
-## the ledger and its capacity taken. MV2 excludes reclamation for the same reason.
+## **NO RECLAMATION HERE.** A client that dies holding a grant leaves the grant in
+## the ledger and its capacity taken until `shm_lease/reclaim` gives it back. The
+## combiner model excludes reclamation for the same reason.
 ##
 ## **DEPARTURE 1 — a request that does not fit stays PENDING; the model REFUSES
-## it.** MV2's `CDecide` decides every pending request in the round, grant or
+## it.** The model's `CDecide` decides every pending request in the round, grant or
 ## refuse, and `CScanDone` cannot fire until it has. This module refuses only a
 ## request that can NEVER fit (`want` exceeds capacity outright) and otherwise
 ## leaves a non-fitting request pending for a later round. That is what makes a
 ## "waiter" exist at all — the gate's clause (a) is about a release freeing
 ## capacity for several WAITERS — and it moves the request from the model's
-## `AllSettled` liveness into M6's bounded-waiting property, which is not checked
-## anywhere yet. No safety invariant MV2 states mentions refusals
+## `AllSettled` liveness into the anti-starvation policy's waiting property.
+## `shm_lease_admit.tla` checks that a large claim is eventually admitted; a bound
+## on how long it waits is not checked by any model. No safety invariant
+## the combiner model states mentions refusals
 ## (`NoDoubleGrant`, `GrantCoherent`, `NoOvercommit`, `BudgetExact`, `NeverBoth`,
 ## `GrantedEqualsTaken`, `NoDiscardOfCollected` are all about grants and stamps),
-## so the departure is a liveness-scope change and is recorded as one. M6 has to
-## extend the model here anyway, because it must model a requeued request.
+## so the departure is a liveness-scope change and is recorded as one. The
+## anti-starvation model had to extend the model here anyway, because it must
+## model a requeued request.
 ##
 ##   **AND IT HAS AN EPOCH CONSEQUENCE, WHICH IS NOT THE SAME THING AS A WAITING
 ##   ONE.** A pending request keeps `workPending` true, and `workPending` is the
@@ -192,17 +200,18 @@
 ##   sequence of rounds that decide nothing. Measured before this was fixed: a
 ##   board carrying one permanently-unfittable request committed ONE FULL ROUND
 ##   PER CALL forever — ten calls, ten committed rounds, `grants == 0` in each,
-##   the role-word epoch 1 -> 11. MV2 carries `EpochBoundNotBinding` as an
-##   invariant of EVERY green configuration and treats unbounded epoch churn as
-##   Finding 5's liveness defect, so this was the implementation reproducing, in
-##   code, exactly the defect the model rules out — and it was the direct cause of
-##   the gate's single-combiner arm filling its 1024-round log with empty rounds
-##   and then stranding its peers. `decidableWork` below closes it: a round is not
-##   even attempted unless some pending request can be granted, permanently
-##   refused, or PUBLISHED right now, and a round whose scan decided nothing
-##   publishes whatever is outstanding and then abandons the role without
-##   committing. That bounds the do-nothing rounds; it does NOT bound how long a
-##   request waits, which remains M6's property.
+##   the role-word epoch 1 -> 11. The combiner model carries
+##   `EpochBoundNotBinding` as an invariant of EVERY green configuration and
+##   treats unbounded epoch churn as Finding 5's liveness defect, so this was
+##   the implementation reproducing, in code, exactly the defect the model rules
+##   out — and it was the direct cause of the gate's single-combiner arm filling
+##   its 1024-round log with empty rounds and then stranding its peers.
+##   `decidableWork` below closes it: a round is not even attempted unless some
+##   pending request can be granted, permanently refused, or PUBLISHED right
+##   now, and a round whose scan decided nothing publishes whatever is
+##   outstanding and then abandons the role without committing. That bounds the
+##   do-nothing rounds; it does NOT bound how long a request waits, which
+##   remains the anti-starvation policy's property.
 ##
 ##   **THE "OR PUBLISHED" IS NOT DECORATION — WITHOUT IT THIS GATE DEADLOCKS, AND
 ##   IT DID.** The gate reads the effective ledger, and the argument that it
@@ -216,12 +225,13 @@
 ##   correct statement of what the predicate guarantees.
 ##
 ## **DEPARTURE 2 — `releaseGrant` has no counterpart in the model at all, and it
-## is a WRITER THE MODEL CANNOT SEE.** MV2 never gives capacity back; a grant,
-## once effective, stays effective forever. A release here is one CAS on the
-## owner's own ledger entry, `[e, grant]` -> `[e, released]`.
+## is a WRITER THE MODEL CANNOT SEE.** The combiner model never gives capacity
+## back; a grant, once effective, stays effective forever. A release here is one
+## CAS on the owner's own ledger entry, `[e, grant]` -> `[e, released]`.
 ##
-##   This is not "orthogonal to" MV2's atomisation argument — it is OUTSIDE it, and
-##   it is the one place in this module where that is true. MV2's defence is that
+##   This is not "orthogonal to" the model's atomisation argument — it is OUTSIDE
+##   it, and it is the one place in this module where that is true. The model's
+##   defence is that
 ##   every `res[q]` mutation is a CAS whose expected value carries an EPOCH, and
 ##   that every acquisition increments that epoch, so a stale writer's CAS cannot
 ##   match. **The release CAS carries the OLD epoch as its expected value and
@@ -245,9 +255,9 @@
 ##        has cleared the ledger decision — so the window in which a stale reader
 ##        could pair an old decision with a new amount is closed by `heldVec`'s
 ##        re-read of the entry, not by the epoch fence.
-##   **None of that is model-checked.** M7 wants a model with a release action
-##   before it builds reclamation on this entry, and M6 must extend the model for
-##   Departure 1 anyway. Note that the ONE real defect M5's gate found — the
+##   **None of that is model-checked.** `shm_lease_reclaim.tla` does have a
+##   release action, but as one atomic step with no epoch, so it does not check
+##   this argument. Note that the ONE real defect the arbiter's gate found — the
 ##   two-load `heldVec` read — was in exactly this seam.
 ##
 ##   What the departure also means is that a round's arithmetic is not a function
@@ -255,13 +265,14 @@
 ##   actually scanned: the gate's reference implementation replays THAT, and would
 ##   catch a grant appearing in a round's held-set that no round ever made.
 ##
-## ALLOCATION-FREE AND SYSCALL-FREE, as the milestone requires. A round touches
+## ALLOCATION-FREE AND SYSCALL-FREE, which is required of it. A round touches
 ## `slotCount <= MaxRequestSlots` fixed-size records through stack locals; there is
 ## no `seq`, no `string`, and no allocation on the path. The ONLY syscall a round
-## can make is the wake of a waiter it has just answered, and M3's waker fast path
-## skips even that when the waiter is not parked. The anchor check, which does cost
-## a `kill(pid, 0)`, is deliberately OUTSIDE the round: it runs only when the role
-## is busy AND the bounded timeout has already expired.
+## can make is the wake of a waiter it has just answered, and the wait word's
+## waker fast path skips even that when the waiter is not parked. The anchor
+## check, which does cost a `kill(pid, 0)`, is deliberately OUTSIDE the round:
+## it runs only when the role is busy AND the bounded timeout has already
+## expired.
 
 # `hooks` and `waitword` are imported INSIDE the supported arm rather than here,
 # exactly as `waitword` imports `hooks`: the portable arm does not use them, and
@@ -280,12 +291,14 @@ type ShmBase = ptr UncheckedArray[byte]
 const
   arbiterSupported* = defined(linux) or defined(macosx)
     ## False wherever `mmap(MAP_SHARED)` and the wait primitive are absent; every
-    ## operation then reports unavailable, exactly as M2/M3/M4 do.
+    ## operation then reports unavailable, exactly as the claim path, the wait
+    ## word and the observation ring do.
 
   MaxRequestSlots* = 64
     ## Upper bound on request slots in one lease segment. A BOUND EXISTS so a
-    ## combine round can snapshot the ledger into stack locals — "bounded and
-    ## allocation-free" is a milestone requirement, not a preference — and so a
+    ## combine round can snapshot the ledger into stack locals — a round must be
+    ## bounded and allocation-free, as a requirement rather than a preference —
+    ## and so a
     ## corrupt header can never make an attacher compute a nonsense mapping.
     ## It is exactly 64 so a round's held-set is ONE `uint64` bitmask; raising it
     ## means giving `CombineRound.heldMask` a different representation, which is
@@ -294,14 +307,15 @@ const
   # --- one request slot: exactly 64 bytes, offsets only ---------------------
   #
   # The first eight bytes are LAID OUT AS A WAIT WORD ON PURPOSE: `value` at +0
-  # and `waiters` at +4 are exactly `WwOffValue` / `WwOffWaiters`, so M3's
-  # `waitOn` / `wakeOne` / `prefaultWaitWord` operate on `(base, slotOffset)`
-  # verbatim. Each waiter therefore has its OWN wait word, which is the rule M3
-  # established ("a shared wait word reintroduces the herd by construction").
+  # and `waiters` at +4 are exactly `WwOffValue` / `WwOffWaiters`, so the wait
+  # word's `waitOn` / `wakeOne` / `prefaultWaitWord` operate on
+  # `(base, slotOffset)` verbatim. Each waiter therefore has its OWN wait word,
+  # which is the rule `shm_lease/waitword` established: a shared wait word
+  # reintroduces the thundering herd by construction.
   RqOffValue* = 0        ## u32 — the wait word. Its value IS THE COMBINE EPOCH of
                          ## the published answer, truncated to its low 32 bits
                          ## (`waitValueOf`). Never `value + 1` (constraint 3).
-  RqOffWaiters* = 4      ## u32 — M3's waiter count; what gates the wake syscall
+  RqOffWaiters* = 4      ## u32 — waiter count; what gates the wake syscall
   RqOffState* = 8        ## u64 — `[baseVal:0..31][gen:32..55][state:56..63]`
   RqOffWant* = 16        ## u64 — packed `ResourceVec`, written BEFORE the state is
                          ## published and immutable until the outcome is collected
@@ -312,20 +326,22 @@ const
                          ## waiter observed
   RqOffOwnerPid* = 40    ## u64 — anchor: the client that registered this slot
   RqOffOwnerStart* = 48  ## u64 — anchor: its start time (defeats pid reuse)
-  RqOffTicket* = 56      ## u64 — **M6**: the ARRIVAL TICKET, a monotonic-clock
-                         ## stamp written by `publishRequest` BEFORE the state is
-                         ## released. It is what makes the scan order arrival
-                         ## order rather than slot order, and therefore what makes
-                         ## the reservation head the OLDEST blocked request.
+  RqOffTicket* = 56      ## u64 — **anti-starvation**: the ARRIVAL TICKET, a
+                         ## monotonic-clock stamp written by `publishRequest`
+                         ## BEFORE the state is released. It is what makes the
+                         ## scan order arrival order rather than slot order, and
+                         ## therefore what makes the reservation head the OLDEST
+                         ## blocked request.
                          ##
-                         ## This word was `RqOffReserved`, annotated "M7:
-                         ## reservation deadline". M6 takes it, and M7 is not left
-                         ## short: a deadline is `ticket + policy timeout`, so the
+                         ## This word was `RqOffReserved`, annotated as a future
+                         ## "reservation deadline". The anti-starvation policy
+                         ## takes it, and reclamation is not left short: a
+                         ## deadline is `ticket + policy timeout`, so the
                          ## arrival stamp is the better half of what that note
                          ## wanted. No offset moved and no field changed size, so
                          ## a segment created without request slots is still
-                         ## byte-for-byte M2's and the format version does not
-                         ## move.
+                         ## byte-for-byte the original packed-budget format and
+                         ## the format version does not move.
                          ##
                          ## CLOCK, NOT COUNTER, and that is a choice with a reason:
                          ## a global ticket counter needs a header word (the
@@ -337,7 +353,8 @@ const
                          ## deterministic rather than merely unlikely.
   RqOffReserved* = RqOffTicket
                          ## DEPRECATED alias for the word above, kept so a reader
-                         ## coming from M5's layout notes lands on the rename.
+                         ## coming from the arbiter's original layout notes lands
+                         ## on the rename.
   RequestSlotSize* = 64
 
   RoleNoOwner* = 0xFFFF'u16
@@ -361,10 +378,11 @@ const
 
   DefaultStealAfterNs* = 250_000_000'i64
     ## The bounded timeout half of constraint 4. A wrongly early fire costs a
-    ## wasted round and never a corruption (MV2's 1.3M-state run with a maximally
-    ## wrong detector), so this number is a tuning parameter and M7 owns choosing
-    ## it by measurement. It is deliberately LONG relative to a round, so the
-    ## common path is a clean acquisition rather than a steal.
+    ## wasted round and never a corruption (the combiner model's 1.3M-state run
+    ## with a maximally wrong detector), so this number is a tuning parameter,
+    ## to be chosen by measurement alongside kill injection and reclamation. It
+    ## is deliberately LONG relative to a round, so the common path is a clean
+    ## acquisition rather than a steal.
 
   DefaultAnchorProbeAfterNs* = 30_000_000'i64
     ## How long the role word must have been unchanged before the ANCHOR half of
@@ -375,7 +393,8 @@ const
 
 type
   LedgerDecision* = enum
-    ## The per-slot outcome. `ldReleased` is the one MV2 does not have — see
+    ## The per-slot outcome. `ldReleased` is the one the combiner model does not
+    ## have — see
     ## DEPARTURE 2 in the module docstring.
     ldNone = 0      ## no decision stamped at this epoch
     ldGrant = 1     ## granted; EFFECTIVE once `epoch <= cseq`, and that is what
@@ -394,9 +413,10 @@ type
     ## **TEST-ONLY NEGATIVE CONTROLS, and they exist for the same reason
     ## `waitword`'s `wsProcessLocal` does: a rule that has never been seen to fail
     ## has not been shown to be load-bearing.** Each one turns off exactly one of
-    ## the mechanisms MV2 proved necessary, at exactly one site, and each has a
-    ## required-to-fail TLC configuration whose failure it reproduces in code.
-    ## The shipping path passes `{}` and every one of these is off.
+    ## the mechanisms the combiner model proved necessary, at exactly one site,
+    ## and each has a required-to-fail TLC configuration whose failure it
+    ## reproduces in code. The shipping path passes `{}` and every one of these
+    ## is off.
     amBlindFit          ## the fit test ignores THIS round's own proposals.
                         ## `CountOwnProposals = FALSE`,
                         ## `shm_lease_combine_fit_MC.cfg` -> OVERCOMMIT.
@@ -410,23 +430,26 @@ type
     amNoSerialise       ## let the raise pass restamp EFFECTIVE entries too.
                         ## `SerialisePerSlot = FALSE`,
                         ## `shm_lease_combine_noserial_MC.cfg` -> `NoDoubleGrant`.
-    amFirstFit          ## **M6 CONTROL — M5's POLICY, EXACTLY.** Ascending slot
-                        ## order, first fit, no reservation. This is the "naive
-                        ## first-come-if-it-fits" admission
-                        ## `RunQuota-Shared-Memory-Transport.md` §2 says starves
-                        ## large claims, and the M6 gate requires it to do so.
+    amFirstFit          ## **ANTI-STARVATION CONTROL — THE ARBITER'S ORIGINAL
+                        ## POLICY, EXACTLY.** Ascending slot order, first fit, no
+                        ## reservation. This is the naive "first come, if it
+                        ## fits" admission, which starves large claims: a stream
+                        ## of small ones keeps taking the capacity a large one
+                        ## waits for. The anti-starvation gate requires it to do so.
                         ## `Reserve = FALSE` + `ArrivalOrder = FALSE`,
                         ## `shm_lease_admit_firstfit_MC.cfg` -> `LargeAdmitted`.
-    amSlotOrder         ## **M6 CONTROL — the RESERVATION, given to the WRONG
-                        ## REQUEST.** The reservation stays on but the scan runs
-                        ## in slot order, so the head is the lowest-indexed
-                        ## blocked request rather than the oldest. It isolates the
-                        ## ARRIVAL ORDER as load-bearing: a large claim at a high
-                        ## slot index is starved even though capacity is being
-                        ## held idle — for somebody else.
-                        ## `ArrivalOrder = FALSE`,
-                        ## `shm_lease_admit_slotorder_MC.cfg` -> `LargeAdmitted`.
-    amNoReserve         ## **M6 CONTROL — ARRIVAL ORDER WITHOUT THE RESERVATION.**
+    amSlotOrder         ## **ANTI-STARVATION CONTROL — the RESERVATION, given to
+                        ## the WRONG REQUEST.** The reservation stays on but the
+                        ## scan runs in slot order, so the head is the
+                        ## lowest-indexed blocked request rather than the
+                        ## oldest. It isolates the ARRIVAL ORDER as
+                        ## load-bearing: a large claim at a high slot index is
+                        ## starved even though capacity is being held idle — for
+                        ## somebody else. `ArrivalOrder = FALSE`,
+                        ## `shm_lease_admit_slotorder_MC.cfg` ->
+                        ## `LargeAdmitted`.
+    amNoReserve         ## **ANTI-STARVATION CONTROL — ARRIVAL ORDER WITHOUT THE
+                        ## RESERVATION.**
                         ## The scan is oldest-first but nothing is held idle, so
                         ## capacity freed by a release is spent on whichever
                         ## request fits. It isolates the RESERVATION as
@@ -440,7 +463,8 @@ type
 
   CombineStatus* = enum
     ## Why a combine attempt ended. NONE of these blocks: a client that does not
-    ## get the role neither spins nor parks inside this call (SM-8).
+    ## get the role neither spins nor parks inside this call (claiming never
+    ## blocks).
     cbCommitted     ## a round ran and COMMITTED
     cbNoWork        ## nothing was pending, or nothing pending could be decided
                     ## against the capacity that is currently free; the epoch was
@@ -466,13 +490,14 @@ type
     gen*: uint32          ## which request in that slot's history this was
     want*: uint64         ## packed
     kind*: DecisionKind
-    ticket*: uint64       ## **M6**: the arrival stamp this decision was ordered
-                          ## by. Recorded so the gate's reference implementation
-                          ## can check the ORDER as well as the outcomes — a scan
-                          ## that silently reverted to slot order would still make
+    ticket*: uint64       ## **Anti-starvation**: the arrival stamp this
+                          ## decision was ordered by. Recorded so the gate's
+                          ## reference implementation can check the ORDER as
+                          ## well as the outcomes — a scan that silently
+                          ## reverted to slot order would still make
                           ## individually defensible decisions.
-    reserved*: bool       ## **M6**: this decision left the request pending AND
-                          ## made it the round's reservation head.
+    reserved*: bool       ## **Anti-starvation**: this decision left the request
+                          ## pending AND made it the round's reservation head.
 
   CombineRound* = object
     ## The outcome record of one combine attempt. A plain object with fixed-size
@@ -488,20 +513,21 @@ type
     decisions*: array[MaxRequestSlots, DecisionRec]
     decisionCount*: int
     grants*: int          ## decisions of kind `dkGrant` in this round
-    reserveSlot*: int     ## **M6**: the slot this round held capacity idle for,
-                          ## or -1. THE IDLE HOLD, per round.
+    reserveSlot*: int     ## **Anti-starvation**: the slot this round held
+                          ## capacity idle for, or -1. THE IDLE HOLD, per round.
     reservedVec*: ResourceVec  ## ...and how much was held idle for it.
-    reserveBlocked*: int  ## **M6**: decisions this round left pending that WOULD
-                          ## HAVE FIT the capacity that was genuinely free, and
-                          ## were refused solely because the head's reservation
-                          ## covered it. This is the idle hold OBSERVED rather
-                          ## than inferred: zero of these means the reservation
-                          ## never cost anything, i.e. it was never tested.
+    reserveBlocked*: int  ## **Anti-starvation**: decisions this round left
+                          ## pending that WOULD HAVE FIT the capacity that was
+                          ## genuinely free, and were refused solely because the
+                          ## head's reservation covered it. This is the idle
+                          ## hold OBSERVED rather than inferred: zero of these
+                          ## means the reservation never cost anything, i.e. it
+                          ## was never tested.
     published*: int       ## answers whose value word this round actually moved
     wakes*: int           ## wake calls issued (a wake NEVER happens without a
                           ## publication immediately before it, in this same loop)
     wakeSyscalls*: int    ## of those, the ones that entered the kernel
-    acquiredNs*: int64    ## **M8**, THE PREEMPTION STUDY'S INSTRUMENT, and it is
+    acquiredNs*: int64    ## THE PREEMPTION STUDY'S INSTRUMENT, and it is
                           ## ZERO unless the library was built with
                           ## ~-d:shmLeaseRoleTiming~. `CLOCK_MONOTONIC` read
                           ## immediately AFTER the acquisition CAS succeeded, i.e.
@@ -510,17 +536,18 @@ type
                           ## is the common case (`cbRoleBusy` / `cbLostRace` / the
                           ## two pre-acquisition `cbNoWork` screens) and is why
                           ## the pair below is read as a pair.
-    releasedNs*: int64    ## **M8**: `CLOCK_MONOTONIC` read at the instant the role
-                          ## stopped being held, whichever exit that was — after
-                          ## the release CAS on the two clean exits, and at the
-                          ## `cbFenced` return on the two stolen ones, where the
-                          ## role was taken rather than handed back. So
-                          ## `releasedNs - acquiredNs` is the HELD-ROLE DURATION
-                          ## the M8 gate asks for, in WALL time, and it is wall
-                          ## time on purpose: a combiner the scheduler removed
-                          ## from a core still holds the role while it is off it,
-                          ## and that is the whole risk being measured.
-    acquiredCpuNs*: int64 ## **M8**, behind a SECOND define
+    releasedNs*: int64    ## **Preemption study**: `CLOCK_MONOTONIC` read at the
+                          ## instant the role stopped being held, whichever exit
+                          ## that was — after the release CAS on the two clean
+                          ## exits, and at the `cbFenced` return on the two
+                          ## stolen ones, where the role was taken rather than
+                          ## handed back. So `releasedNs - acquiredNs` is the
+                          ## HELD-ROLE DURATION the preemption study measures,
+                          ## in WALL time, and it is wall time on purpose: a
+                          ## combiner the scheduler removed from a core still
+                          ## holds the role while it is off it, and that is the
+                          ## whole risk being measured.
+    acquiredCpuNs*: int64 ## **Preemption study**, behind a SECOND define
                           ## (`-d:shmLeaseRoleCpuTiming`) because it is not free:
                           ## `CLOCK_THREAD_CPUTIME_ID` across the same window.
                           ## Wall minus CPU over the held-role window is the time
@@ -561,21 +588,25 @@ type
     anchorSteals*: uint64      ## steals the ANCHOR authorised (the holder was
                                ## demonstrably gone), as opposed to the timeout
     grantDecisions*: uint64   ## grants DECIDED by this process's COMMITTED
-                               ## rounds. SM-3's denominator: a republication of
+                               ## rounds. The denominator of "no wake
+                               ## amplification": a republication of
                                ## an older round's answer adds a wake WITHOUT
                                ## adding a grant here, which is precisely how
                                ## `amCounterPublish` shows up as `wakes > grants`.
     refuseDecisions*: uint64   ## permanent refusals decided, likewise
-    reservations*: uint64      ## **M6**: rounds that named a reservation head,
-                               ## i.e. rounds in which capacity was HELD IDLE for
-                               ## a request that did not fit.
-    reserveBlocks*: uint64     ## **M6**: the cost of those reservations, counted
-                               ## — decisions left pending that would otherwise
-                               ## have been granted. A policy that never pays this
-                               ## never reserves anything.
+    reservations*: uint64      ## **Anti-starvation**: rounds that named a
+                               ## reservation head, i.e. rounds in which
+                               ## capacity was HELD IDLE for a request that did
+                               ## not fit.
+    reserveBlocks*: uint64     ## **Anti-starvation**: the cost of those
+                               ## reservations, counted — decisions left pending
+                               ## that would otherwise have been granted. A
+                               ## policy that never pays this never reserves
+                               ## anything.
     grantsPublished*: uint64   ## grants whose value word this process moved
     answersPublished*: uint64  ## answers (grant or refusal) it moved
-    wakeCalls*: uint64         ## wake calls issued. SM-3 is `wakes <= grants`.
+    wakeCalls*: uint64         ## wake calls issued. No wake amplification is
+                               ## `wakes <= grants`.
     wakeSyscalls*: uint64      ## of those, the ones that entered the kernel
     parks*: uint64             ## waits that entered the kernel
     parksWokenWithAnswer*: uint64 ## parks that returned from a wake WITH THE WAIT
@@ -611,15 +642,16 @@ type
   ArbiterView* = object
     ## An attached view of the arbiter's state inside a lease segment. OFFSETS
     ## ONLY — nothing here is written into the segment, so every process may map
-    ## the segment at its own base (SM-7).
+    ## the segment at its own base (position independence).
     available*: bool
     base*: ShmBase
     roleOff*: int          ## `LhOffReserved2`
     seqOff*: int           ## `LhOffReserved3`
-    reclaimOff*: int       ## **M7**: `LhOffReserved1`, the RECLAMATION EPOCH — a
-                           ## monotone count of reclaimed slots. An OFFSET like
-                           ## every other field here, and the word M2 reserved
-                           ## with the note "M7: reclamation epoch"; zero means
+    reclaimOff*: int       ## **Reclamation**: `LhOffReserved1`, the RECLAMATION
+                           ## EPOCH — a monotone count of reclaimed slots. An
+                           ## OFFSET like every other field here, and the word
+                           ## the first segment format reserved with the note
+                           ## "reclamation epoch"; zero means
                            ## the view was bound without one, which is how the
                            ## portable arm and a hand-built view degrade.
     remainingOff*: int     ## the managed budget word (a CACHE, constraint 2)
@@ -627,7 +659,7 @@ type
     slotCount*: int
     capacity*: ResourceVec ## immutable after publish; read once at bind time
     boot*: uint64
-    segPath*: string       ## **M7**: the segment file's path, which the
+    segPath*: string       ## **Reclamation**: the segment file's path, which the
                            ## reclaimer opens afresh for every pass to take the
                            ## segment's REAPER LOCK on (`reclaim.nim`). Empty
                            ## means the view has no file to lock, and a reaper
@@ -760,18 +792,20 @@ when arbiterSupported:
 
   proc nowNs(): int64 {.inline.} = getMonoTime().ticks
 
-  # --- M8: the held-role clock, OFF BY DEFAULT -------------------------------
+  # --- the preemption study's held-role clock, OFF BY DEFAULT ---------------
   #
-  # The M8 gate asks for the ARBITER-HELD-ROLE DURATION DISTRIBUTION, which cannot
+  # The preemption study needs the ARBITER-HELD-ROLE DURATION DISTRIBUTION, which
+  # cannot
   # be measured from outside `tryCombine`: the outside sees one call, while the
   # window that matters runs from the acquisition CAS to the release CAS and
   # excludes the sequence repair, the `workPending` / `decidableWork` screens and
   # every lost race, all of which happen with the role held by SOMEBODY ELSE.
   #
-  # It is behind a define rather than always on for the reason M4 established:
+  # It is behind a define rather than always on for the reason the observation
+  # ring established:
   # DO NOT PERTURB THE THING YOU ARE MEASURING — and do not perturb the 132 tests
   # that measure other things either. With the define off these are two empty
-  # templates and the emitted round is what it was before M8.
+  # templates and the emitted round is what it was before the clock existed.
   when defined(shmLeaseRoleTiming):
     when defined(shmLeaseRoleCpuTiming):
       # `CLOCK_THREAD_CPUTIME_ID` is not in Nim's `std/posix` on Darwin, so it is
@@ -799,7 +833,7 @@ when arbiterSupported:
 
   proc slotOffset*(v: ArbiterView; slot: int): int {.inline.} =
     ## Byte OFFSET of a slot — never an address, which is what lets every process
-    ## address the same slot from its own mapping base (SM-7).
+    ## address the same slot from its own mapping base (position independence).
     v.slotsOff + slot * RequestSlotSize
 
   proc initArbiterArea*(base: ShmBase; slotsOff: int; slotCount: int) =
@@ -832,7 +866,7 @@ when arbiterSupported:
 
   proc casRoleWord*(v: ArbiterView; expected: var uint64;
       desired: uint64): bool {.inline.} =
-    ## RAW CAS on the role word, exported for exactly the reason M2 exports
+    ## RAW CAS on the role word, exported for exactly the reason `shm_lease` exports
     ## `casPackedRemaining`: constraint 1 — that the commit and the role transfer
     ## are resolved by ONE CAS ON ONE WORD — is only DEMONSTRABLE by a test that
     ## performs a stale combiner's commit CAS after a steal and requires it to
@@ -862,10 +896,10 @@ when arbiterSupported:
     loadU64Acquire(v.base, v.slotOffset(slot) + RqOffWant)
 
   proc ticketAt*(v: ArbiterView; slot: int): uint64 {.inline.} =
-    ## **M6**: the arrival stamp of the request currently published in this slot.
-    ## Written before the state's release-store, so a combiner that acquire-loads
-    ## `rqPending` necessarily sees the ticket that goes with it — the same
-    ## publish-before-write rule `want` follows.
+    ## **Anti-starvation**: the arrival stamp of the request currently published
+    ## in this slot. Written before the state's release-store, so a combiner
+    ## that acquire-loads `rqPending` necessarily sees the ticket that goes with
+    ## it — the same publish-before-write rule `want` follows.
     loadU64Acquire(v.base, v.slotOffset(slot) + RqOffTicket)
 
   proc stateAt*(v: ArbiterView; slot: int): uint64 {.inline.} =
@@ -906,7 +940,8 @@ when arbiterSupported:
     ## want that was read belongs to it.
     ##
     ## THE SNAPSHOT IS NOT ATOMIC, AND THE ARGUMENT THAT IT DOES NOT NEED TO BE
-    ## RESTS ON THREE PREMISES. They are stated in full because MV2's atomisation
+    ## RESTS ON THREE PREMISES. They are stated in full because the combiner
+    ## model's atomisation
     ## table only ENUMERATES this site; nothing checks the argument.
     ##
     ##   1. **`cseq` IS FROZEN FOR THE WHOLE ROUND, which is what makes the single
@@ -933,9 +968,10 @@ when arbiterSupported:
     ##      round's held AMOUNT against the reference — an under-count would be a
     ##      `heldMismatch`, not something absorbed.
     ##
-    ## This was not caught by inspection: the M5 gate's reference implementation
-    ## caught it, and only after many runs — see the sensitivity figure recorded in
-    ## the milestone. Clause (c) is what noticed it at all; it is not a detector
+    ## This was not caught by inspection: the arbiter gate's reference
+    ## implementation caught it, and only after many runs — see the sensitivity
+    ## measurement recorded in `tests/test_shm_lease_arbiter_multiprocess.nim`.
+    ## Clause (c) is what noticed it at all; it is not a detector
     ## anyone should rely on to notice it again quickly.
     mask = 0
     var total = ResourceVec()
@@ -958,12 +994,12 @@ when arbiterSupported:
     ## The CACHE, for a caller that wants a cheap "is there any point in asking".
     ## It is never authoritative and no decision in this module reads it.
     ##
-    ## It IS, however, the same word M2's `packedRemaining` / `remainingVec` /
-    ## `noOvercommit` read, so a stale value here is a stale answer handed to a
-    ## caller of the M2 API. Every operation that changes the effective sum —
-    ## a committed round, AND `releaseGrant` — recomputes it, so at QUIESCENCE
-    ## this word equals `capacity - heldSum()` exactly. That is `BudgetExact`, and
-    ## quiescence is where MV2 states it.
+    ## It IS, however, the same word the packed-budget API's `packedRemaining` /
+    ## `remainingVec` / `noOvercommit` read, so a stale value here is a stale
+    ## answer handed to a caller of that API. Every operation that changes the
+    ## effective sum — a committed round, AND `releaseGrant` — recomputes it, so
+    ## at QUIESCENCE this word equals `capacity - heldSum()` exactly. That is
+    ## `BudgetExact`, and quiescence is where the combiner model states it.
     if not v.available: return ResourceVec()
     unpackVec(loadU64Acquire(v.base, v.remainingOff))
 
@@ -1058,16 +1094,17 @@ when arbiterSupported:
     true
 
   proc publishRequest*(c: var ArbiterClient; want: ResourceVec): PublishStatus =
-    ## Publish a request into this client's own slot. NON-BLOCKING (SM-8): it
+    ## Publish a request into this client's own slot. NON-BLOCKING (claiming
+    ## never blocks): it
     ## never waits for the role and never enters the kernel.
     ##
     ## **THIS IS WHERE `publishGrant`'s INHERITED PRECONDITION BECOMES STRUCTURAL.**
-    ## M3 documented "at most one outstanding grant per slot" as a contract that
-    ## "is not enforced here", and MV2 settled that M5 must satisfy it by
-    ## construction. A slot whose ledger entry is an outstanding GRANT is refused
-    ## here with `psHoldsGrant` — so a second grant can never be published into a
-    ## slot whose first has not been collected and released, because a second
-    ## REQUEST cannot exist.
+    ## The wait word documented "at most one outstanding grant per slot" as a
+    ## contract that "is not enforced here", and the combiner model settled that
+    ## the arbiter must satisfy it by construction. A slot whose ledger entry is
+    ## an outstanding GRANT is refused here with `psHoldsGrant` — so a second
+    ## grant can never be published into a slot whose first has not been
+    ## collected and released, because a second REQUEST cannot exist.
     ##
     ## ORDER: clear the ledger decision (one CAS, keeping the old stamp so the
     ## next round's raise pass restamps it), then write `want`, then RELEASE-store
@@ -1097,13 +1134,14 @@ when arbiterSupported:
     inc c.gen
     c.baseVal = valueAt(c.view, c.slot)
     storeU64Relaxed(c.view.base, off + RqOffWant, packVec(want))
-    # **M6 — THE ARRIVAL TICKET.** Written here, with `want`, under the same
-    # publish-before-write discipline: both are plain relaxed stores that PRECEDE
-    # the release-store of the state, so a combiner that acquire-loads `rqPending`
-    # sees the pair that belongs to it. A FRESH stamp per request is the fairness
-    # rule, not an implementation detail — a client that is granted, releases and
-    # asks again goes to the BACK of the arrival order, which is what stops one
-    # busy client from holding a permanent claim on the head position.
+    # **ANTI-STARVATION — THE ARRIVAL TICKET.** Written here, with `want`, under
+    # the same publish-before-write discipline: both are plain relaxed stores
+    # that PRECEDE the release-store of the state, so a combiner that
+    # acquire-loads `rqPending` sees the pair that belongs to it. A FRESH stamp
+    # per request is the fairness rule, not an implementation detail — a client
+    # that is granted, releases and asks again goes to the BACK of the arrival
+    # order, which is what stops one busy client from holding a permanent claim
+    # on the head position.
     #
     # It costs a clock read and NOT a kernel entry: `CLOCK_MONOTONIC` is served
     # from the commpage on macOS and the vDSO on Linux, and the unit suite asserts
@@ -1153,15 +1191,15 @@ when arbiterSupported:
   proc releaseGrant*(c: var ArbiterClient): bool =
     ## Give a granted reservation back: ONE CAS on this client's own ledger entry,
     ## `[e, grant]` -> `[e, released]`. See DEPARTURE 2 — the model has no release,
-    ## it is a WRITER OUTSIDE MV2's EPOCH FENCE, and the safety argument for that
-    ## is written out there and is UNCHECKED.
+    ## it is a WRITER OUTSIDE THE COMBINER MODEL'S EPOCH FENCE, and the safety
+    ## argument for that is written out there and is UNCHECKED.
     ##
     ## **IT RECOMPUTES THE BUDGET CACHE AFTERWARDS, AND THAT IS NOT A DECREMENT.**
     ## An earlier version left the word alone on the grounds that the next round
     ## would recompute it — but rounds are not obliged to happen, and until one
     ## does the word is a stale answer handed to every caller of `budgetCache`,
-    ## `packedRemaining` and `noOvercommit`, which are public M2 API. Measured: a
-    ## grant-then-release with no intervening round left the word at
+    ## `packedRemaining` and `noOvercommit`, which are public packed-budget API.
+    ## Measured: a grant-then-release with no intervening round left the word at
     ## `(4, 60, 7, 90)` while the ledger said `(8, 64, 8, 100)` was free.
     ## `refreshBudgetCache` DERIVES `capacity - Σ effective grants` from the
     ## stamped ledger; it does not subtract this release's amount from whatever the
@@ -1206,8 +1244,8 @@ when arbiterSupported:
     ## process has not yet touched fails instantly with `EFAULT`, and a forked
     ## child that `MAP_FIXED`ed the segment is in exactly that state. `waitOn` does
     ## not prefault; `awaitValueChange` does, and this loop is a hand-written
-    ## `awaitValueChange`, so it prefaults too. Removing this line reproduces M3's
-    ## measured hazard.
+    ## `awaitValueChange`, so it prefaults too. Removing this line reproduces the
+    ## wait word's measured hazard.
     if not c.view.available: return ansUnavailable
     let off = c.view.slotOffset(c.slot)
     prefaultWaitWord(c.view.base, off)
@@ -1236,9 +1274,10 @@ when arbiterSupported:
       # WOKEN BY THIS PROTOCOL — the wait word moved. THE GATE'S CLAUSE (b) LIVES
       # HERE: grant-then-wake writes the payload, then CASes the value, then
       # wakes, so a waiter that finds its value moved must find the payload the
-      # value is TAGGED WITH. Anything else is the wake-then-retry pattern
-      # `RunQuota-Shared-Memory-Transport.md` §4 calls a defect rather than a
-      # strategy, and `parksWokenIncomplete` is where it shows up.
+      # value is TAGGED WITH. Anything else is the wake-then-retry pattern: a
+      # waiter woken before its answer is readable has to retry, which is a
+      # defect rather than a strategy (it is a wasted wake and a herd in
+      # miniature), and `parksWokenIncomplete` is where it shows up.
       inc c.stats.parksWokenWithAnswer
       let woken = c.collectAnswer()
       if woken != ansGranted and woken != ansRefused:
@@ -1258,29 +1297,33 @@ when arbiterSupported:
   proc ownerAnchorVerdict*(v: ArbiterView; slot: int): AnchorVerdict =
     ## Judge the role holder from the anchor in its OWN slot. This is the half of
     ## the detector that buys progress when the holder is gone rather than merely
-    ## slow, and it is the half MV2 says must not be dropped on the grounds that
-    ## the protocol tolerates false positives — it tolerates them for SAFETY, and
-    ## pays for them in LIVENESS.
+    ## slow, and it is the half the combiner model says must not be dropped on
+    ## the grounds that the protocol tolerates false positives — it tolerates
+    ## them for SAFETY, and pays for them in LIVENESS.
     if slot < 0 or slot >= v.slotCount: return avNoOwner
     let off = v.slotOffset(slot)
     anchorVerdict(v.boot, loadU64Relaxed(v.base, off + RqOffOwnerPid),
       loadU64Relaxed(v.base, off + RqOffOwnerStart))
 
   proc mayStealRole*(c: var ArbiterClient; observed: uint64): bool =
-    ## CONSTRAINT 4, both halves, and MV2 is explicit that neither is optional.
+    ## CONSTRAINT 4, both halves, and the combiner model is explicit that
+    ## neither is optional.
     ##
     ##   * **THE ANCHOR CHECK** — boot id + pid + start time, read from the owner's
     ##     own slot. A holder that is demonstrably GONE is stolen from IMMEDIATELY,
     ##     without waiting the timeout out. This is the half that buys PROGRESS,
-    ##     and MV2 warns specifically against dropping it on the grounds that the
-    ##     protocol tolerates false positives: it tolerates them for safety and
-    ##     pays for them in liveness (`shm_lease_combine_livelock_MC.cfg`).
+    ##     and the combiner model warns specifically against dropping it on the
+    ##     grounds that the protocol tolerates false positives: it tolerates
+    ##     them for safety and pays for them in liveness
+    ##     (`shm_lease_combine_livelock_MC.cfg`).
     ##   * **THE BOUNDED TIMEOUT** — for a holder that is alive but not running,
-    ##     which is the residual risk the transport spec names: a large CPU-hungry
+    ##     which is the residual risk of running the combiner in a client: a large
+    ##     CPU-hungry
     ##     build client holding the role is exactly what the scheduler deschedules.
-    ##     It fires on a RUNNING holder too, deliberately; MV2 ran the protocol
-    ##     with a maximally wrong detector over 1,325,806 states and every safety
-    ##     invariant held, so an early fire costs a wasted round and nothing else.
+    ##     It fires on a RUNNING holder too, deliberately; the combiner model
+    ##     ran the protocol with a maximally wrong detector over 1,325,806
+    ##     states and every safety invariant held, so an early fire costs a
+    ##     wasted round and nothing else.
     ##
     ## The anchor check costs a `kill(pid, 0)`, so it is RATE-LIMITED by its own
     ## bounded interval rather than run on every attempt — and it is never reached
@@ -1307,36 +1350,38 @@ when arbiterSupported:
 
   proc workPending*(v: ArbiterView): bool =
     ## "IS THERE ANYTHING TO COMBINE." The test is on the VALUE word — the same
-    ## predicate the waiter waits on. Testing the ledger instead deadlocks MV2's
-    ## model in 157 states and testing the payload in 711; see the module
-    ## docstring. It is also what keeps the epoch from being burned on empty
-    ## rounds.
+    ## predicate the waiter waits on. Testing the ledger instead deadlocks the
+    ## combiner model in 157 states and testing the payload in 711; see
+    ## the module docstring. It is also what keeps the epoch from being burned
+    ## on empty rounds.
     ##
-    ## UNCHANGED, AND DELIBERATELY SO: MV2's design rule is that the RECOVERY
-    ## predicate and the waiter's WAKE predicate are the same predicate, and this
-    ## is that predicate. `decidableWork` below is an ADDITIONAL gate, not a
-    ## replacement.
+    ## UNCHANGED, AND DELIBERATELY SO: the combiner model's design rule is that
+    ## the RECOVERY predicate and the waiter's WAKE predicate are the same
+    ## predicate, and this is that predicate. `decidableWork` below is an
+    ## ADDITIONAL gate, not a replacement.
     for i in 0 ..< v.slotCount:
       let st = stateAt(v, i)
       if stateOf(st) == rqPending and valueAt(v, i) == stateBaseVal(st):
         return true
     false
 
-  # --- M6: the admission POLICY, in the two places that must agree -----------
+  # --- the anti-starvation admission POLICY, in the two places that must agree
 
   func usesArrivalOrder*(m: ArbiterMutations): bool {.inline.} =
-    ## **M6 rule 1.** Off under the two controls that revert the ordering.
+    ## **Anti-starvation rule 1 (arrival order).** Off under the two controls
+    ## that revert the ordering.
     amFirstFit notin m and amSlotOrder notin m
 
   func usesReservation*(m: ArbiterMutations): bool {.inline.} =
-    ## **M6 rule 2.** Off under the two controls that hold nothing idle.
+    ## **Anti-starvation rule 2 (one reservation head).** Off under the two
+    ## controls that hold nothing idle.
     amFirstFit notin m and amNoReserve notin m
 
   proc buildScanOrder(v: ArbiterView; order: var array[MaxRequestSlots, uint16];
       keys: var array[MaxRequestSlots, uint64]; arrivalOrder: bool): int =
     ## Collect the slots a round would consider and put them in SCAN ORDER.
     ##
-    ## Allocation-free and bounded, which the milestone requires of everything a
+    ## Allocation-free and bounded, which is required of everything a
     ## round does: two fixed arrays of `MaxRequestSlots`, and an insertion sort
     ## over at most 64 entries. An insertion sort rather than anything cleverer
     ## because 64 is the bound and "no allocation, no recursion" is the property
@@ -1350,7 +1395,8 @@ when arbiterSupported:
     ## the same order.
     ##
     ## `arrivalOrder = false` gives every slot the key 0, so the stable sort
-    ## leaves them in ascending slot index: M5's order, reproduced by the
+    ## leaves them in ascending slot index: the arbiter's original order,
+    ## reproduced by the
     ## `amFirstFit` / `amSlotOrder` controls through THIS code path rather than
     ## through a second copy of the loop that could drift from it.
     var n = 0
@@ -1376,9 +1422,9 @@ when arbiterSupported:
     ## fit is left pending, so `workPending` stays true for as long as it is
     ## unfittable — forever, if nothing is ever released. Without this gate a
     ## caller's `tryCombine` loop commits one do-nothing round per call and burns
-    ## an epoch each time, which is the unbounded epoch churn MV2 rules out with
-    ## `EpochBoundNotBinding` (see DEPARTURE 1 in the module docstring for the
-    ## measurement, and for the gate failure it caused).
+    ## an epoch each time, which is the unbounded epoch churn the combiner model
+    ## rules out with `EpochBoundNotBinding` (see DEPARTURE 1 in the module
+    ## docstring for the measurement, and for the gate failure it caused).
     ##
     ## **IT IS EXACT, NOT A HEURISTIC, and that matters — an over-eager answer
     ## would put the empty rounds back and a shy one would drop real work.** It is
@@ -1390,12 +1436,12 @@ when arbiterSupported:
     ##     zero there — so the two agree without this loop having to model the
     ##     accumulation;
     ##   * the reservation head is chosen by the identical rule, which is what
-    ##     makes the answer exact UNDER M6's POLICY: a request that fits
-    ##     `capacity - held` but sits behind the head is NOT decidable work, and a
-    ##     predicate that said otherwise would take the role, stamp nothing, and
-    ##     reintroduce the churn `EpochBoundNotBinding` rules out — this time
-    ##     without even the empty commit to show for it, since step 4b abandons
-    ##     the round at the same epoch;
+    ##     makes the answer exact UNDER THE ANTI-STARVATION POLICY: a request
+    ##     that fits `capacity - held` but sits behind the head is NOT decidable
+    ##     work, and a predicate that said otherwise would take the role, stamp
+    ##     nothing, and reintroduce the churn `EpochBoundNotBinding` rules out —
+    ##     this time without even the empty commit to show for it, since step 4b
+    ##     abandons the round at the same epoch;
     ##   * a request that cannot fit `capacity` at all is refused unconditionally,
     ##     ahead of any reservation, so a permanently unfittable request is never
     ##     hidden behind a head.
@@ -1405,8 +1451,8 @@ when arbiterSupported:
     ##
     ## `tests/test_shm_lease_arbiter.nim` asserts that equivalence EXECUTABLY,
     ## over a sweep of boards, rather than leaving it to this paragraph — the two
-    ## drifting apart is the exact shape of the defect M5's verification found
-    ## twice.
+    ## drifting apart is the exact shape of the defect the arbiter's
+    ## verification found twice.
     ##
     ## **DECIDABLE INCLUDES "ALREADY DECIDED BUT NOT YET PUBLISHED", AND LEAVING
     ## THAT OUT WAS A DEADLOCK.** An earlier version of this predicate asked only
@@ -1429,8 +1475,8 @@ when arbiterSupported:
     ## state a survivor can improve, and both are exited by an event outside this
     ## round — a release (which frees capacity) or a publication (which this
     ## predicate now demands and step 4b now performs). What it does NOT do is bound
-    ## how long a request waits; that is M6's property and it is not implemented
-    ## here.
+    ## how long a request waits; that is the anti-starvation policy's property and
+    ## it is not established by this predicate.
     ##
     ## THE PUBLICATION CLAUSE AND THE PUBLISH LOOP TEST THE SAME THING, WHICH IS
     ## WHAT MAKES IT TERMINATE: `publishOne` writes `ledgerEpoch(entry)` and returns
@@ -1445,7 +1491,8 @@ when arbiterSupported:
 
     # THE PUBLICATION CLAUSE, first and independent of the policy: an effective
     # decision whose answer has not reached its value word is work whatever the
-    # ordering rule says, and it is the clause whose absence deadlocked M5.
+    # ordering rule says, and it is the clause whose absence deadlocked the
+    # arbiter's gate.
     for i in 0 ..< v.slotCount:
       let st = stateAt(v, i)
       if stateOf(st) != rqPending: continue
@@ -1456,8 +1503,8 @@ when arbiterSupported:
           valueAt(v, i) != waitValueOf(ledgerEpoch(entry)):
         return true                                    # DECIDED, UNPUBLISHED
 
-    # THE DECISION CLAUSES, under M6's policy: the same order, the same fit test,
-    # the same single reservation head.
+    # THE DECISION CLAUSES, under the anti-starvation policy: the same order,
+    # the same fit test, the same single reservation head.
     var order: array[MaxRequestSlots, uint16]
     var keys: array[MaxRequestSlots, uint64]
     let n = buildScanOrder(v, order, keys, usesArrivalOrder(mutations))
@@ -1504,7 +1551,8 @@ when arbiterSupported:
     if ledgerDec(entry) == ldGrant:
       inc c.stats.grantsPublished
     # THE WAKE COMES AFTER THE PUBLISH, NEVER BEFORE, and only for a slot this
-    # call has just answered — which is what makes `wakes <= grants` (SM-3) a
+    # call has just answered — which is what makes `wakes <= grants` (no wake
+    # amplification) a
     # property of the code's shape rather than of a measurement. It is also the
     # PUBLISHER-SIDE half of the gate's clause (b): every increment of `wakeCalls`
     # is preceded, in this same straight-line block, by the increment of
@@ -1547,8 +1595,8 @@ when arbiterSupported:
   proc tryCombine*(c: var ArbiterClient; r: var CombineRound): CombineStatus =
     ## Try to become the combiner and run one round. NEVER BLOCKS: a client that
     ## does not get the role returns `cbRoleBusy` and the caller runs other work
-    ## (SM-8). Allocation-free and, apart from the wake of a waiter it has just
-    ## answered, syscall-free.
+    ## (claiming never blocks). Allocation-free and, apart from the wake of a
+    ## waiter it has just answered, syscall-free.
     # `reserveSlot` is -1 = "this round held nothing idle"; the default zero
     # value would name slot 0, which is a real slot.
     r = CombineRound(status: cbUnavailable, reserveSlot: -1)
@@ -1581,10 +1629,11 @@ when arbiterSupported:
         r.status = cbRoleBusy
         return cbRoleBusy
     if v.sequenceNeedsRepair():
-      # Another process committed between the repair above and now. MV2's
-      # `TakeRole` is guarded by `~SeqNeedsRepair` for a reason: acquiring here
-      # would overwrite the role word, and with it the only evidence that that
-      # round committed. Come back after somebody has repaired it.
+      # Another process committed between the repair above and now. The combiner
+      # model's `TakeRole` is guarded by `~SeqNeedsRepair` for a reason:
+      # acquiring here would overwrite the role word, and with it the only
+      # evidence that that round committed. Come back after somebody has
+      # repaired it.
       inc c.stats.roundsLost
       r.status = cbLostRace
       return cbLostRace
@@ -1620,9 +1669,9 @@ when arbiterSupported:
       inc c.stats.roundsLost
       r.status = cbLostRace
       return cbLostRace
-    # **M8**: the role is held from HERE. Every exit below is marked, so
-    # `releasedNs - acquiredNs` spans exactly the window in which no other client
-    # can combine.
+    # Preemption-study clock: the role is held from HERE. Every exit below is
+    # marked, so `releasedNs - acquiredNs` spans exactly the window in which no
+    # other client can combine.
     markRoleAcquired(r)
     r.epoch = epoch
     r.owner = uint16(c.slot)
@@ -1634,9 +1683,9 @@ when arbiterSupported:
     #    decide CAS expects its own epoch and can no longer match.
     #
     #    The guard is re-evaluated PER STEP against the CURRENT ledger and `cseq`,
-    #    not against a snapshot taken when the pass began — MV2's damage analysis
-    #    turns on exactly that, because an entry that becomes effective mid-pass
-    #    must stop being raised from that step onward.
+    #    not against a snapshot taken when the pass began — the combiner model's
+    #    damage analysis turns on exactly that, because an entry that becomes
+    #    effective mid-pass must stop being raised from that step onward.
     for i in 0 ..< v.slotCount:
       var entry = ledgerAt(v, i)
       let cseq = v.combineSeq()
@@ -1654,14 +1703,16 @@ when arbiterSupported:
     #    proposals, in ARRIVAL ORDER — bulk admission, one round settles what it
     #    can.
     #
-    #    **M6 LIVES IN THIS LOOP, AND IT IS TWO RULES** (module docstring for the
+    #    **THE ANTI-STARVATION POLICY LIVES IN THIS LOOP, AND IT IS TWO RULES**
+    #    (module docstring for the
     #    bounded-wait argument): the order is the arrival ticket rather than the
     #    slot index, and the FIRST request the scan cannot grant becomes the
     #    round's single RESERVATION HEAD, whose `want` is withheld from every
     #    request decided after it. That is capacity HELD IDLE for a pending large
     #    claim instead of spent on a small one that arrived later, which is what
-    #    `RunQuota-Shared-Memory-Transport.md` §2 requires and what M5's
-    #    slot-ordered first fit could not do.
+    #    bounded waiting for large claims requires and what the original
+    #    slot-ordered first fit could not do: it admits whoever arrives first and
+    #    happens to fit, so a large claim can starve behind small ones.
     var mask: uint64
     let held = v.heldVec(mask)
     r.heldMask = mask
@@ -1679,8 +1730,8 @@ when arbiterSupported:
                            ## none of them has done nothing; see step 4b.
     # The mutation reads the budget WORD and treats it as authoritative, which is
     # what `BudgetIsCache = FALSE` means and what `claimWords` does today on the
-    # packed budget — so it is the design an M5 author would inherit rather than
-    # invent. The shipping path never reads this variable.
+    # packed budget — so it is the design an arbiter author would inherit rather
+    # than invent. The shipping path never reads this variable.
     var incremental =
       if amIncrementalBudget in c.mutations: v.budgetCache()
       else: v.capacity - held
@@ -1742,11 +1793,12 @@ when arbiterSupported:
           # and the requests it is blocking, `decidableWork` declines the role
           # BEFORE a round runs — so the arbiter does not even burn an acquisition
           # while it holds capacity idle, and this counter stays near zero by
-          # design rather than by absence of the behaviour. The M6 gate therefore
-          # observes the idle hold from OUTSIDE, by sampling the board for states
-          # in which the head is waiting, a small claim is waiting, and capacity is
-          # free and not being given out. The deterministic assertion on this
-          # counter lives in a unit test that gives the round other work to do.
+          # design rather than by absence of the behaviour. The anti-starvation
+          # gate therefore observes the idle hold from OUTSIDE, by sampling the
+          # board for states in which the head is waiting, a small claim is
+          # waiting, and capacity is free and not being given out. The
+          # deterministic assertion on this counter lives in a unit test that
+          # gives the round other work to do.
           inc r.reserveBlocked
           inc c.stats.reserveBlocks
       if kind != dkPending:
@@ -1756,7 +1808,7 @@ when arbiterSupported:
         if not casU64(v.base, v.slotOffset(i) + RqOffLedger, entry, decided):
           # FENCED: a stealer restamped this entry, so this round no longer owns
           # the board. Abandon it — every mutation it made is already invalidated.
-          markRoleReleased(r)      # **M8**: TAKEN, not handed back
+          markRoleReleased(r)      # preemption-study clock: TAKEN, not handed back
           inc c.stats.roundsFenced
           r.status = cbFenced
           return cbFenced
@@ -1809,7 +1861,7 @@ when arbiterSupported:
       var expectE = roleWord(uint16(c.slot), epoch, false)
       scheduleHook(slpBeforeRoleRelease)
       discard casU64(v.base, v.roleOff, expectE, roleWord(RoleNoOwner, epoch, false))
-      markRoleReleased(r)          # **M8**
+      markRoleReleased(r)          # preemption-study clock
       inc c.stats.roundsNoWork
       r.status = cbNoWork
       return cbNoWork
@@ -1821,7 +1873,7 @@ when arbiterSupported:
     var expect = roleWord(uint16(c.slot), epoch, false)
     scheduleHook(slpBeforeCommitCas)
     if not casU64(v.base, v.roleOff, expect, roleWord(uint16(c.slot), epoch, true)):
-      markRoleReleased(r)          # **M8**: TAKEN, not handed back
+      markRoleReleased(r)          # preemption-study clock: TAKEN, not handed back
       inc c.stats.roundsFenced
       r.status = cbFenced
       return cbFenced
@@ -1850,7 +1902,7 @@ when arbiterSupported:
     var expect2 = roleWord(uint16(c.slot), epoch, true)
     scheduleHook(slpBeforeRoleRelease)
     discard casU64(v.base, v.roleOff, expect2, roleWord(RoleNoOwner, epoch, true))
-    markRoleReleased(r)            # **M8**
+    markRoleReleased(r)            # preemption-study clock
     inc c.stats.roundsCommitted
     c.stats.grantDecisions += uint64(r.grants)
     for i in 0 ..< r.decisionCount:
@@ -1861,7 +1913,8 @@ when arbiterSupported:
   proc combineUntilAnswered*(c: var ArbiterClient; r: var CombineRound;
       parkNs: int64): AnswerStatus =
     ## The client driver: try to run a round; if the answer is still not there and
-    ## the role was busy, PARK with a bounded timeout rather than spinning (SM-1).
+    ## the role was busy, PARK with a bounded timeout rather than spinning (a
+    ## blocked waiter burns no CPU).
     ## The bounded timeout is what makes the protocol live when the role holder is
     ## descheduled: the caller comes back, the steal detector eventually fires, and
     ## admission recovers without anyone spinning.
@@ -1875,8 +1928,9 @@ else:
   # --- portable no-op arm ----------------------------------------------------
   #
   # Compiles everywhere, reports unavailable everywhere. Windows lands here for
-  # the same reason M3 does: the wake path needs named kernel objects, and the gap
-  # is RECORDED in the capability record rather than silently omitted.
+  # the same reason the wait word does: the wake path needs named kernel
+  # objects, and the gap is RECORDED in the capability record rather than
+  # silently omitted.
   proc slotOffset*(v: ArbiterView; slot: int): int = v.slotsOff + slot * RequestSlotSize
   proc initArbiterArea*(base: ShmBase; slotsOff: int; slotCount: int) = discard
   proc roleSnapshot*(v: ArbiterView): uint64 = roleWord(RoleNoOwner, 0, true)

@@ -3,7 +3,7 @@ import std/os
 switch("path", "src")
 switch("threads", "on")
 
-# M4: the observation ring rides `nim-shm-queue`'s Layer 1 rather than growing a
+# The observation ring rides `nim-shm-queue`'s Layer 1 rather than growing a
 # second copy of the MPSC protocol. Its source tree is `$SHM_QUEUE_SRC` when that
 # is set, so a consumer or a CI lane can build against a nim-shm-queue revision of
 # its choosing (a read-only store path, a second checkout), and otherwise the

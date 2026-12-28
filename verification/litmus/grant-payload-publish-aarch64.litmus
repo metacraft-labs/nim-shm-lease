@@ -9,8 +9,9 @@ AArch64 grant-payload-publish-aarch64
  * The `exists` clause is a waiter that observed the new `value` but the OLD
  * payload -- i.e. it "woke already holding its grant" and the grant was stale.
  *
- * RESULT (herd7 7.58, 2026-08-17): **FORBIDDEN / "Never"**. The spec's claim in
- * SS"Grant-then-wake ordering" holds on ARMv8 as stated.
+ * RESULT (herd7 7.58, 2026-08-17): **FORBIDDEN / "Never"**. The grant-then-wake
+ * ordering claim (a waiter that observes the new `value` with an acquire load
+ * also observes the payload written before it) holds on ARMv8 as stated.
  *)
 {
 0:X0=value; 0:X1=payload;

@@ -5,41 +5,46 @@ CPU slots, coarse memory units, process count and IO weight packed into **one
 64-bit word**, claimed and released with a single CAS.
 
 Sibling to [`nim-shm-queue`](../nim-shm-queue) (MPSC ring) and
-[`nim-shm-gset`](../nim-shm-gset) (grow-only set) — and, since M4, a **consumer** of
+[`nim-shm-gset`](../nim-shm-gset) (grow-only set) — and, since the observation ring
+was added, a **consumer** of
 `nim-shm-queue`: the observation ring rides its Layer 1 rather than growing a second
 copy of the same MPSC protocol, so a nim-shm-queue source tree must be present to build
 `shm_lease/obsring`. `config.nims`, the `Justfile`, the nimble task and
 `tests/check-fence-shape.sh` each put `$SHM_QUEUE_SRC` on the path when it is set,
 and `../nim-shm-queue/src` otherwise; a set `SHM_QUEUE_SRC` without
-`shm_queue/ring.nim` under it is refused, never replaced by the sibling. This is the POC library of the
-_RunQuota Observation Store & Shared-Memory Transport_ campaign, phase 1.
+`shm_queue/ring.nim` under it is refused, never replaced by the sibling. This is a
+proof-of-concept library: the shared-memory transport that RunQuota's admission and
+observation could move onto, built and measured before any decision to adopt it.
 
-## Status: M2 + M3 + M4 + M5 + M6 + M7
+## Status: claim, wait, observation ring, arbiter, anti-starvation, crash safety
 
-M2 is the spec's _"§1 the fit check and claim are the easy part"_; M3 is
-_"Waiting Without Spinning"_; M4 is _"The Observation Ring"_; M5 is
-_"§3 flat combining puts the policy in shared memory"_; M6 is the anti-starvation
-_policy_ that section exists for; M7 is _"§4 structural crash safety"_ and
-_"§5 reservation reclamation"_. Nothing beyond those six. Read the scope honestly
-before building on it:
+Six parts are built: the packed-budget claim (fitting a claim and taking it are the
+easy part of admission); waiting without spinning; the observation ring; a
+flat-combining arbiter, which puts admission _policy_ in shared memory; the
+anti-starvation policy that arbiter exists for; and structural crash safety with
+reservation reclamation. Nothing beyond those six. Read the scope honestly before
+building on it:
 
-| Campaign milestone | What it adds                                                                                          | Here?                      |
-| ------------------ | ----------------------------------------------------------------------------------------------------- | -------------------------- |
-| **M2**             | packed-budget multi-dimensional reservation, no overcommit, position independence                     | **yes**                    |
-| **M3**             | futex-class cross-process blocking (`futex` / `os_sync_wait_on_address`), per-waiter wait slots       | **yes**                    |
-| **M4**             | observation ring: bounded MPSC, counted drops, non-polling consumer (rides `nim-shm-queue`'s Layer 1) | **yes**                    |
-| **M5**             | flat-combining arbiter: a migrating role, per-waiter grant slots, grant-then-wake                     | **yes**                    |
-| **M6**             | anti-starvation policy: arrival-order scan, one reservation head, bounded wait for large claims       | **yes**                    |
-| **M7**             | kill injection at every hook, reservation reclamation, pid-reuse safety                               | **yes**                    |
-| M8                 | preemption study and go/no-go verdict                                                                 | **study only, NO verdict** |
+| Part                       | What it adds                                                                                          | Here?                      |
+| -------------------------- | ----------------------------------------------------------------------------------------------------- | -------------------------- |
+| **packed-budget claim**    | packed-budget multi-dimensional reservation, no overcommit, position independence                     | **yes**                    |
+| **cross-process waiting**  | futex-class cross-process blocking (`futex` / `os_sync_wait_on_address`), per-waiter wait slots       | **yes**                    |
+| **observation ring**       | observation ring: bounded MPSC, counted drops, non-polling consumer (rides `nim-shm-queue`'s Layer 1) | **yes**                    |
+| **flat-combining arbiter** | flat-combining arbiter: a migrating role, per-waiter grant slots, grant-then-wake                     | **yes**                    |
+| **anti-starvation policy** | anti-starvation policy: arrival-order scan, one reservation head, bounded wait for large claims       | **yes**                    |
+| **crash safety**           | kill injection at every hook, reservation reclamation, pid-reuse safety                               | **yes**                    |
+| preemption study           | preemption study and go/no-go verdict                                                                 | **study only, NO verdict** |
 
-M5 added the arbiter — a global view, taken by whichever client holds the migrating
-role — so the policy had somewhere to live. M6 put a policy in it, and it is two
-rules: the scan runs in **arrival order**, and the first request a round cannot
-grant becomes that round's single **reservation head**, whose want is withheld from
-every request decided after it. That is capacity held idle for a pending large
-claim instead of spent on a small one that arrived later, which is what the design
-spec's §2 asks for and what first fit in slot order could not do.
+The arbiter added a global view, taken by whichever client holds the migrating
+role, so the policy had somewhere to live. The anti-starvation policy put a
+policy in it, and it is two rules: the scan runs in **arrival order**, and the
+first request a round cannot grant becomes that round's single **reservation
+head**, whose want is withheld from every request decided after it. That is
+capacity held idle for a pending large claim instead of spent on a small one
+that arrived later. That is the requirement: a pure CAS loop admits whoever
+arrives first and happens to fit, so a stream of small claims can starve a large
+one forever, and the remedy is to hold capacity back for the large claim. First
+fit in slot order could not do it.
 
 What that buys, measured: an 8 GiB claim admitted in 100–111 ms while six processes
 hold or demand 512 MiB each continuously — against four other admission policies,
@@ -47,31 +52,34 @@ including the naive packed-CAS loop, which never admit it at all. What it does n
 buy: optimal packing. Admission is **online**, so the achievable goals are bounded
 waiting and no overcommit, and nothing more than that is claimed.
 
-M7 closed the thing this library most conspicuously was not. Real processes are
-now SIGKILLed at **every** schedule hook — the loop is over the `SchedulePoint`
-enumeration itself, so a seam added later is covered without editing the test — and
-each victim dies holding a real grant and, in the combine path, the role.
-Admission recovers in a **measured 41–47 ms** against a derived 1 s bound, the
-structure is intact, and the dead client's capacity comes back exactly. What made
-it fast is measured rather than asserted: with the anchor half of the steal
-detector disabled the same kill costs **261–267 ms**, the bounded timeout.
+Crash safety closed the thing this library most conspicuously was not. Real
+processes are now SIGKILLed at **every** schedule hook — the loop is over the
+`SchedulePoint` enumeration itself, so a seam added later is covered without
+editing the test — and each victim dies holding a real grant and, in the combine
+path, the role. Admission recovers in a **measured 41–47 ms** against a derived
+1 s bound, the structure is intact, and the dead client's capacity comes back
+exactly. What made it fast is measured rather than asserted: with the anchor
+half of the steal detector disabled the same kill costs **261–267 ms**, the
+bounded timeout.
 
-What is still **not** crash-safe: capacity taken through M2's `claimWords` path.
+What is still **not** crash-safe: capacity taken through the packed-budget
+`claimWords` path.
 That reservation is a process-local handle with no shared owner record, so a client
 killed there leaks irrecoverably. It is not the admission path — the arbiter is,
 and mixing the two on one budget word is already forbidden — but it is a real
 boundary and it is stated rather than left to be found.
 
-**M8 is the row above that says "study only, NO verdict", and the wording is
-deliberate.** The campaign's M8 compares three configurations — the current socket
-daemon, this shm arbiter, and a hybrid — and publishes a recommendation. Two of the
-three do not exist in this repo: the socket-daemon arm needs RunQuota's daemon and
-the deferred M1 baseline, and the hybrid was never built. What _is_ here is the
-measurement the design spec asked for and nobody had taken — whether a client
-holding the combiner role is descheduled often enough to matter under real CPU
-oversubscription. `just preemption-study` is that measurement; see
-[The preemption study (M8, partial)](#the-preemption-study-m8-partial). **Nothing
-in it is a go/no-go, and admission stays on the socket.**
+**The preemption study is the row above that says "study only, NO verdict", and
+the wording is deliberate.** A complete study compares three configurations —
+the current socket daemon, this shm arbiter, and a hybrid — and publishes a
+recommendation. Two of the three do not exist in this repo: the socket-daemon
+arm needs RunQuota's daemon and a socket-daemon baseline measurement that has
+not been built, and the hybrid was never built. What _is_ here is the
+measurement that had never been taken — whether a client holding the combiner
+role is descheduled often enough to matter under real CPU oversubscription.
+`just preemption-study` is that measurement; see [The preemption study
+(partial)](#the-preemption-study-partial). **Nothing in it is a go/no-go, and
+admission stays on the socket.**
 
 ## The packed budget word
 
@@ -86,8 +94,8 @@ Four 16-bit fields, little end first:
 
 4 × 16 = 64 exactly. Every ceiling is orders of magnitude past any real build host,
 so **64-bit CAS is sufficient and no 128-bit CAS (`cmpxchg16b` / `CASP`) is used**
-— the spec permits one but conditions it on the packing being "genuinely too
-tight", and it is not. The triggers to revisit are a fifth dimension or a memory
+— a wider CAS is justified only when the packing is genuinely too tight, and it
+is not. The triggers to revisit are a fifth dimension or a memory
 ceiling above 4 TiB, at which point the cheaper fix is a 256 MiB unit (16 TiB in
 the same 16 bits) before reaching for a wider CAS.
 
@@ -120,10 +128,11 @@ the earlier words back exactly, leaving no trace in the accounting.
 
 ## Engineering playbook (inherited)
 
-Per the design spec's _"The engineering playbook does transfer"_:
+The techniques that made the sibling shared-memory libraries sound carry over
+unchanged:
 
 - **File-backed `mmap(MAP_SHARED)`** — the segment survives producer death and `exec`.
-- **Position independence (SM-7)** — only offsets, counts, and packed _values_ live
+- **Position independence** — only offsets, counts, and packed _values_ live
   in the segment; never an absolute pointer. `attachLeaseSegment(path, wantBase)`
   maps at a caller-chosen base (`MAP_FIXED`) so this is provable rather than
   asserted; `storedPointerCheck` is a second, heuristic line of defence.
@@ -131,9 +140,10 @@ Per the design spec's _"The engineering playbook does transfer"_:
   last, and only then `rename`d into its final name. The final name never names a
   half-initialised segment.
 - **Anchoring: boot id + owner pid + owner process START TIME.** Start time is what
-  defeats pid reuse. Reclamation is M7, but the fields and the predicate that
-  consults them (`anchorVerdict` → `avPidReused`) are here from M2, because the spec
-  says this discipline cannot be retrofitted.
+  defeats pid reuse. Reclamation came later, but the fields and the predicate
+  that consult them (`anchorVerdict` → `avPidReused`) were here from the first
+  segment format, because this discipline cannot be retrofitted onto segments
+  already in use.
 - **Deterministic schedule hooks** — `-d:shmLeaseScheduleHooks`, mirroring
   `-d:shmGSetScheduleHooks`, at _every_ budget CAS, release CAS, rollback CAS,
   anchor publish, magic publish and rename site. Compile-time no-op otherwise.
@@ -142,13 +152,13 @@ Per the design spec's _"The engineering playbook does transfer"_:
 
 ## Capability record
 
-### The reservation (M2)
+### The reservation (packed-budget claim)
 
 | Platform                  | Status                        | Note                                                                                                                                                                                                                                                                                                                                                                                       |
 | ------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Linux (x86-64, aarch64)   | supported                     | `boot_id` from `/proc/sys/kernel/random/boot_id`; process start time is field 22 of `/proc/<pid>/stat`                                                                                                                                                                                                                                                                                     |
 | macOS 11+ (arm64, x86-64) | supported                     | process start time via `sysctl(KERN_PROC/KERN_PROC_PID)` → `kp_proc.p_starttime`; boot identity derived from pid 1's start time                                                                                                                                                                                                                                                            |
-| Windows                   | **not supported** — no-op arm | Deliberate, and inherited from the campaign: the shared-memory transport's Windows _wake_ path needs named kernel objects because `WaitOnAddress` is documented as within-process only. The M2 reservation itself would port, but shipping it without M3's wake path would be a half-capability, so Windows reports unavailable and the gap is recorded here rather than silently omitted. |
+| Windows                   | **not supported** — no-op arm | Deliberate: the shared-memory transport's Windows _wake_ path needs named kernel objects because `WaitOnAddress` is documented as within-process only. The packed-budget reservation itself would port, but shipping it without a cross-process wake path would be a half-capability, so Windows reports unavailable and the gap is recorded here rather than silently omitted. |
 
 ### The anchor on its own
 
@@ -171,7 +181,7 @@ calls. `pageSize()` and the new
 `allocationGranularity()` (the alignment a chosen mapping base needs: 64 KiB on
 Windows, the page size elsewhere) are asked of the system on Windows too.
 
-### The blocking wrapper (M3)
+### The blocking wrapper (cross-process waiting)
 
 | Platform                | Primitive                                                                                     | Minimum version | Cross-process | Note                                                                                                                                                                                                                                                                                                                                                       |
 | ----------------------- | --------------------------------------------------------------------------------------------- | --------------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -192,7 +202,7 @@ prefaults, and `tests/test_shm_lease_waitword.nim` exhibits both halves on two
 separate fresh mappings — one untouched (`EFAULT`), one whose only access is the
 prefault (blocks and times out cleanly). Reproduced on Darwin 25.5 / arm64.
 
-### The observation ring (M4)
+### The observation ring
 
 A **third**, independent segment (format version 2), so a ring-format change cannot
 destabilise admission. It rides [`nim-shm-queue`](../nim-shm-queue)'s Layer 1
@@ -203,7 +213,7 @@ the completeness accounting on top.
 
 | Platform                    | Status                                              | Note                                                                                                                       |
 | --------------------------- | --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| Linux (x86-64, aarch64)     | supported                                           | inherits `shm_queue`'s POSIX arm and M3's `futex` wake path. **UNEXERCISED: never run on Linux.**                          |
+| Linux (x86-64, aarch64)     | supported                                           | inherits `shm_queue`'s POSIX arm and the wait word's `futex` wake path. **UNEXERCISED: never run on Linux.**                          |
 | macOS 14.4+ (arm64, x86-64) | supported, and the only platform it has been RUN on | the consumer parks with `os_sync_wait_on_address`; below 14.4 `awaitRecord` reports `owrUnavailable` and a caller degrades |
 | Windows                     | **not supported** — no-op arm                       | `createObsRing` returns unavailable; `publish` returns `oprUnavailable`. Recorded, not omitted.                            |
 
@@ -251,17 +261,17 @@ Silicon**. Striding the position-independence probe bases by the segment size
 multiple of 4 — reproduced on Darwin 25.5 / arm64. The test now asks
 `sysconf(_SC_PAGESIZE)`.
 
-### The flat-combining arbiter (M5)
+### The flat-combining arbiter
 
 The serialization point **stops being a process boundary and becomes a migrating
 role**. Clients publish requests into per-client slots in the lease segment;
 whichever client finds the role free claims it, decides _every_ pending request
 with a full global view, publishes the outcomes into per-waiter slots and wakes
 only the waiters it granted, then releases the role. A client that does not get the
-role neither spins nor parks inside the attempt (SM-8).
+role neither spins nor parks inside the attempt: claiming never blocks.
 
 **This protocol was modelled before it was written.** `verification/tla/
-shm_lease_combine.tla` (campaign milestone MV2) is a TLA+ model of exactly this
+shm_lease_combine.tla` (the combiner model) is a TLA+ model of exactly this
 arbiter — death at every program counter, plus the false-positive steal a
 kill-injection suite cannot reach — and it produced four constraints, each with a
 configuration that fails without it. All four are in the code, and each has a
@@ -298,14 +308,16 @@ half equals the value its waiter parked on — the next round's does.
 `tests/test_shm_lease_epoch_horizon.nim` drives all of this through the real
 arbiter.
 
-M3's `publishGrant` carried a documented precondition — _at most one outstanding
-grant per slot_ — that it could not enforce. M5 satisfies it **by construction**:
+The wait word's `publishGrant` carried a documented precondition — _at most one
+outstanding grant per slot_ — that it could not enforce. The arbiter satisfies it
+**by construction**:
 `publishRequest` refuses a slot whose ledger entry is an outstanding grant, so a
 second grant cannot be published because a second request cannot exist.
 
-**Two places M5 leaves the model, stated because they are not checked anywhere.** A
-request that does not fit is left **pending** rather than refused — which is what
-makes a waiter exist at all, and is what M6's bounded-waiting property is about. That
+**Two places the arbiter leaves the model, stated because they are not checked
+anywhere.** A request that does not fit is left **pending** rather than refused —
+which is what makes a waiter exist at all, and is what the anti-starvation policy's
+bounded-waiting property is about. That
 also means "there is work" stays true for an unfittable request, so the arbiter
 declines to take the role unless something pending can actually be granted,
 permanently refused, **or published**, and a round whose scan stamped nothing
@@ -327,33 +339,36 @@ and both are states only an event outside the round — a release, or a publicat
 can leave. `tests/test_shm_lease_hooks.nim` kills a real combiner at the
 `slpBeforeGrantPublish` seam and requires the survivor to recover.
 
-And `releaseGrant` has no counterpart in MV2 at all, since the model never gives
-capacity back (reclamation is M7's ground). It is more than unmodelled: it is a
-**writer outside the epoch fence**. Every other ledger mutation is a CAS whose
-expected value carries an epoch that a role acquisition has already invalidated;
-the release CAS carries the entry's _old_ epoch and succeeds whoever holds the
-role. It is safe because a release can only move `grant → released` and so only
-ever _decreases_ the effective sum, because a released entry cannot be raised back
-into a live grant, and because `want` is rewritten only after the decision has been
-cleared — none of which is model-checked. See `src/shm_lease/arbiter.nim`'s
-docstring for the argument in full.
+And `releaseGrant` has no counterpart in the combiner model at all, since the
+model never gives capacity back (reclamation is modelled separately). It is more
+than unmodelled: it is a **writer outside the epoch fence**. Every other ledger
+mutation is a CAS whose expected value carries an epoch that a role acquisition
+has already invalidated; the release CAS carries the entry's _old_ epoch and
+succeeds whoever holds the role. It is safe because a release can only move
+`grant → released` and so only ever _decreases_ the effective sum, because a
+released entry cannot be raised back into a live grant, and because `want` is
+rewritten only after the decision has been cleared — none of which is
+model-checked. See `src/shm_lease/arbiter.nim`'s docstring for the argument in
+full.
 
-### Reservation reclamation and kill injection (M7)
+### Reservation reclamation and kill injection
 
-**SM-5 and SM-6 are separate invariants, and the arbiter already satisfied the
-first.** A death never deadlocks admission and never corrupts the structure: the
-epoch fence discards a half-applied round, the steal detector recovers the role,
-and republication delivers a committed-but-unpublished answer. None of that gives
-the **capacity** back. A dead client's grant is still an effective ledger entry, so
-`heldVec` still counts it and the machine is permanently smaller — admission stays
-correct and becomes progressively useless. That is SM-6.
+**Crash recoverability and reclaiming a dead client's capacity are separate
+invariants, and the arbiter already satisfied the first.** A death never
+deadlocks admission and never corrupts the structure: the epoch fence discards a
+half-applied round, the steal detector recovers the role, and republication
+delivers a committed-but-unpublished answer. None of that gives the **capacity**
+back. A dead client's grant is still an effective ledger entry, so `heldVec`
+still counts it and the machine is permanently smaller — admission stays correct
+and becomes progressively useless. The second invariant is that no capacity
+leaks: a dead client's reservation is given back.
 
 **The per-reservation owner anchor already existed, by construction.** A grant
 lives in exactly one slot's ledger entry, `publishRequest` refuses a slot whose
 entry is still an outstanding grant, and the slot carries `ownerPid` +
 `ownerStartTime` written by `registerSlot`. So at most one grant exists per slot and
-the slot's anchor _is_ that reservation's anchor. M7 adds the reader, not the field
-— which is why M2 wrote the fields.
+the slot's anchor _is_ that reservation's anchor. Reclamation adds the reader, not
+the field — which is why the first segment format already wrote the fields.
 
 The rule, and both ways to get it wrong:
 
@@ -375,10 +390,11 @@ progress, so an early fire costs a wasted round; for reclamation there is no fen
 the anchor _is_ the safety, and an early fire costs an overcommit. That is why
 `rmTimeoutOnly` is a required-to-fail control rather than a tuning option.
 
-`LhOffReserved1` — the header word M2 reserved with the note "M7: reclamation
-epoch" — is now a monotone change counter of reclaimed slots, so "has anything been
-reclaimed since I last looked" is decidable by a reader that never saw the pass. No
-offset moved, no field changed size, and the format version did not move.
+`LhOffReserved1` — the header word the first segment format reserved for a
+reclamation epoch — is now a monotone change counter of reclaimed slots, so "has
+anything been reclaimed since I last looked" is decidable by a reader that never
+saw the pass. No offset moved, no field changed size, and the format version did
+not move.
 
 **Two reapers never run a pass at once.** A pass clears a slot with plain stores, so
 without exclusion a reaper paused after qualifying a slot could resume and clear it
@@ -395,47 +411,52 @@ control, and `tests/test_shm_lease_concurrent_reapers.nim` drives the interleavi
 
 **Reclamation deliberately does not write the role word.** A dead role holder is
 recovered by the steal detector, which is modelled, epoch-fenced and already proven
-by M5. A second writer of the role word outside the acquire/commit CAS discipline is
-precisely the shape MV2's Finding 4 rules out.
+by the arbiter's own tests. A second writer of the role word outside the
+acquire/commit CAS discipline is precisely the shape the combiner model's Finding 4
+rules out.
 
-**The pid-reuse test is the one the gate names, and it runs in both directions.** A
-live child's slot and a stale slot naming _the same live pid_ differ only in the
-recorded start time; the shipping reclaimer leaves the first alone (`avLive`) and
-reclaims the second (`avPidReused`), and `rmIgnoreStartTime` on the same board reads
-the corpse as live and leaks it. What is constructed is only _which_ of two **real**
-start times the stale anchor records — a natural pid reuse is unreachable in a test
-(macOS allocates pids sequentially and wraps at ~99k) and is not needed, because
-after a natural reuse the reclaimer's inputs are exactly those.
+**The pid-reuse test is a required part of the gate, and it runs in both
+directions.** A live child's slot and a stale slot naming _the same live pid_
+differ only in the recorded start time; the shipping reclaimer leaves the first
+alone (`avLive`) and reclaims the second (`avPidReused`), and
+`rmIgnoreStartTime` on the same board reads the corpse as live and leaks it.
+What is constructed is only _which_ of two **real** start times the stale anchor
+records — a natural pid reuse is unreachable in a test (macOS allocates pids
+sequentially and wraps at ~99k) and is not needed, because after a natural reuse
+the reclaimer's inputs are exactly those.
 
-**The observation ring's mid-publish kill (M4's debt), settled honestly.** A real
+**The observation ring's mid-publish kill (a debt the ring recorded when it was
+built), settled honestly.** A real
 SIGKILL between a producer's ticket reservation and its release-store publish
 corrupts nothing and tears no record — every record published before it is delivered
 intact and in order. It does still **stall** the in-order drain at that ticket, as
-M4 recorded. What M7 changes is that the stall is now _declared_: a stall detector
-reports it and the window becomes `ccTruncated` instead of passing as complete
-because the drop counter — which cannot see this kind of loss — never moved. The
-**repair** is not here and cannot be at this layer: skipping the stuck ticket is
-safe only if its producer can never write again, and a ticket has no owner anywhere
-— the reservation and the publication are both inside `nim-shm-queue`'s `pushBlob`,
-which has no owner field and no seam between them. This layer therefore has the
-bounded timeout and not the anchor, and M5's finding is exactly that those two
+the ring recorded. What crash safety changes is that the stall is now
+_declared_: a stall detector reports it and the window becomes `ccTruncated`
+instead of passing as complete because the drop counter — which cannot see this
+kind of loss — never moved. The **repair** is not here and cannot be at this
+layer: skipping the stuck ticket is safe only if its producer can never write
+again, and a ticket has no owner anywhere — the reservation and the publication
+are both inside `nim-shm-queue`'s `pushBlob`, which has no owner field and no
+seam between them. This layer therefore has the bounded timeout and not the
+anchor, and the arbiter's steal-detector finding is exactly that those two
 halves buy different things.
 
-### The preemption study (M8, partial)
+### The preemption study (partial)
 
-**One arm of three, and it is not the verdict.** The campaign's M8 compares the
+**One arm of three, and it is not the verdict.** A complete study compares the
 socket daemon, this arbiter, and a hybrid. The socket-daemon arm needs a daemon and
-the deferred M1 baseline; the hybrid was never built. So `just preemption-study`
-measures the shm arm alone, and there is no recommendation anywhere in its output.
+a socket-daemon baseline that has not been built; the hybrid was never built. So
+`just preemption-study` measures the shm arm alone, and there is no
+recommendation anywhere in its output.
 
-What it does answer is the residual objection the design spec raised and never
-tested: a build client holding the combiner role is a large CPU-hungry process the
-scheduler is happy to deschedule, and flat combining's known weakness is therefore
-maximally present in this workload.
+What it does answer is the residual objection to this design that had been
+raised and never tested: a build client holding the combiner role is a large
+CPU-hungry process the scheduler is happy to deschedule, and flat combining's
+known weakness is therefore maximally present in this workload.
 
 **The answer, on macOS/arm64, 16 cores, six clients — 120 reps over four load
 points in four independent invocations:** preemption is **real, directly
-attributable, and not dominant at the load the milestone names**. Every range is
+attributable, and not dominant at 1.9–9.1× oversubscription**. Every range is
 min..max across all invocations; the rep count is given because it is what the
 range means.
 
@@ -527,7 +548,7 @@ var c = attachLeaseSegment(l.path)
 var r: Reservation
 case c.claim(vec(4, 128, 1, 100), r, poolIndex = 0)
 of csGranted: discard        # ... run the action ...
-of csRefused: discard        # run something else instead (SM-8)
+of csRefused: discard        # run something else instead (claiming never blocks)
 else: discard                # unavailable / invalid — degrade
 
 discard c.release(r)         # exact inverse, once: the handle is consumed
@@ -547,7 +568,7 @@ capacity. `releaseVec` gives back a vector with no handle: it is the reclaimer's
 path for capacity whose holder is gone, and its caller owns the guarantee that no
 live handle still names that capacity.
 
-Blocking (M3) lives in its own segment of per-waiter slots — a shared wait word
+Blocking lives in its own segment of per-waiter slots — a shared wait word
 would reintroduce the thundering herd by construction:
 
 ```nim
@@ -564,7 +585,7 @@ if c.awaitGrant(mySlot, seen) == wrNotEqual:
 # WAKER: assign first, then wake — never wake-then-retry.
 discard w.publishGrant(mySlot, grantValue)
 
-# --- M4: the observation ring -------------------------------------------------
+# --- the observation ring -----------------------------------------------------
 
 # DAEMON: create the ring, register, then drain WITHOUT polling.
 var ring = createObsRing("/tmp/runquota.obs", capacity = 4096, maxRecordLen = 256)
@@ -591,7 +612,7 @@ of oprOversize, oprUnavailable: refused = true   # never reached the ring: not c
 if refused or client.windowCompleteness(before) == ccTruncated:
   markCaptureIncomplete()
 
-# --- M5: the flat-combining arbiter -------------------------------------------
+# --- the flat-combining arbiter -----------------------------------------------
 
 # OWNER: a lease segment WITH request slots is what makes the arbiter available.
 var l = createLeaseSegment(path, [vec(64, 512, 64, 1000)], requestSlots = 32)
@@ -617,7 +638,7 @@ doAssert c.releaseGrant()              # one CAS; the next round redistributes i
 ```
 
 ```nim
-# --- M7: reclamation ----------------------------------------------------------
+# --- reclamation --------------------------------------------------------------
 
 # A REAPER (the daemon, or any client willing to pay for it out of band — never
 # from inside a round, which must stay syscall-free). One `kill(pid, 0)` per
@@ -640,27 +661,28 @@ if det.drainStallVerdict(ring, getMonoTime().ticks) == dsStalled:
 ## Test & benchmark
 
 ```bash
-just test           # unit + the M2..M7 gates + deterministic interleavings + kill injection
+just test           # unit + every acceptance gate + deterministic interleavings + kill injection
 just bench          # POC-local claim/release, wait/wake and per-observation cost
-                    # (M1/M8 own the real socket comparison)
+                    # (the real socket comparison needs the socket-daemon arm, not built here)
 just preemption-study
-                    # M8, PARTIAL: held-role duration + admission latency under
+                    # PARTIAL: held-role duration + admission latency under
                     # injected CPU oversubscription. THE SHM ARM ONLY — no socket
                     # daemon, no hybrid, and therefore NO VERDICT. Minutes, not
                     # seconds, so it is opt-in like `verify`.
-just soak 20        # the M2 gate harness, 20x the rounds per child
-just test-syscalls  # EXTERNAL syscall counting for SM-2 (strace / dtruss)
+just soak 20        # the packed-budget gate harness, 20x the rounds per child
+just test-syscalls  # EXTERNAL syscall counting for the zero-syscall fast path (strace / dtruss)
 just lint           # nim check over the library and every test
 just verify         # the FORMAL tier: TLA+/TLC models + herd7 litmus tests
 ```
 
 `just test-syscalls` is **not** part of `test`: on macOS `dtrace`/`dtruss` need
 root _and_ a SIP configuration that permits DTrace, and refuse on a stock host.
-The suite's own SM-2 assertions therefore use the kernel's per-task syscall
+The suite's own zero-syscall assertions therefore use the kernel's per-task syscall
 counter (`task_info` / `TASK_EVENTS_INFO`), which is exact, needs no privileges,
 and is calibrated in-suite before it is trusted. On Linux there is no cheap
 in-process equivalent, so `strace -c` is the only route there and the in-suite
-SM-2 assertions announce themselves as skipped rather than passing vacuously.
+zero-syscall assertions announce themselves as skipped rather than passing
+vacuously.
 
 `nimble test` runs the same three files, but only once the repo has a commit
 (nimble derives the package version from the VCS revision), so `just` is the
@@ -717,7 +739,7 @@ base**, and asserts:
 3. **Total released == total claimed** — releasing the still-held reservations
    restores `remaining == capacity` bit-for-bit on every word, and one further
    release is refused.
-4. **Position independence (SM-7)** — the parent reserves one `PROT_NONE` region
+4. **Position independence** — the parent reserves one `PROT_NONE` region
    before forking, so child `i` maps at `region + i * pageAlignedStride` and the
    bases are pairwise distinct _by construction_, not by luck. Two forked children
    both calling `mmap(nil, ...)` would very likely land at the same address and
@@ -750,24 +772,26 @@ identity the gate asserts. An earlier unbounded parent spin-sampler made the fig
 a measure of machine load (7.2M vs 19.3M on the same soak), which is not something
 that can be quoted.
 
-Proves **SM-7** and **partial SM-5**. Not proven here: **SM-6** (no leaked
-capacity) — this test deliberately exhibits the leak, since the children exit while
-still holding reservations and the parent has to give that capacity back by hand.
-Reclaiming it automatically is M7.
+Proves **position independence** and, **partially**, **crash recoverability** (a
+death never corrupts the structure). Not proven here: **no leaked capacity** — this
+test deliberately exhibits the leak, since the children exit while still holding
+reservations and the parent has to give that capacity back by hand. Reclaiming it
+automatically is the job of reservation reclamation, below.
 
-### What the M3 gate proves
+### What the cross-process waiting gate proves
 
-`tests/test_shm_lease_wait_multiprocess.nim` reuses M2's harness shape — one
-`PROT_NONE` region reserved _before_ the fork, `sysconf(_SC_PAGESIZE)` stride,
-`MAP_FIXED` per child, pipe start barrier, report pipe drained before reaping —
-and asserts, in five phases:
+`tests/test_shm_lease_wait_multiprocess.nim` reuses the packed-budget gate's
+harness shape — one `PROT_NONE` region reserved _before_ the fork,
+`sysconf(_SC_PAGESIZE)` stride, `MAP_FIXED` per child, pipe start barrier,
+report pipe drained before reaping — and asserts, in five phases:
 
 1. **A waiter blocks and another process wakes it, at differing virtual bases.**
    The child parks at its `MAP_FIXED` base; the parent publishes and wakes through
    its own, different, mapping. The parent observes the waiter count from its
-   mapping while the child is inside the kernel. This is simultaneously SM-7 for
-   the wait word and the direct assertion of the keying rule (inode + offset on
-   Linux, `OS_SYNC_*_SHARED` on macOS) rather than an assumption about it.
+   mapping while the child is inside the kernel. This is simultaneously position
+   independence for the wait word and the direct assertion of the keying rule
+   (inode + offset on Linux, `OS_SYNC_*_SHARED` on macOS) rather than an
+   assumption about it.
 2. **Spurious wakeups are tolerated.** The parent injects forced wakes with the
    value _unchanged_ — exactly the event every one of these primitives is
    permitted to manufacture — and the child must re-validate and re-park rather
@@ -775,12 +799,12 @@ and asserts, in five phases:
    shared-memory progress counter and re-issued if lost, because a waiter is
    registered a few instructions before it is actually in the kernel and a wake in
    that window is legitimately lost.
-3. **SM-1: a blocked waiter consumes no measurable CPU** over a multi-second
+3. **A blocked waiter consumes no measurable CPU** over a multi-second
    block — with a **spinning child running the same window as the negative
    control**, required to _exceed_ the same limit. Measured on Darwin 25.5 /
    arm64: 35–51 µs of CPU over a 3.0 s block, against 3.01 s for the spinner —
    a ratio of 59,000–86,000x, with the limit set at 20 ms.
-4. **SM-2: the uncontended fast path costs zero syscalls**, measured in the child
+4. **The uncontended fast path costs zero syscalls**, measured in the child
    at its `MAP_FIXED` base with the kernel's own counter: 200,000 fast-path waits
    → **0** syscalls, 200,000 no-waiter wakes → **0**, control of 200 forced wakes
    → **200**.
@@ -796,12 +820,14 @@ blocked child's 51 µs into 3.72 s of CPU; collapsing the process-local scope on
 the shared one makes the keying control return in 303 ms instead of timing out;
 removing the prefault turns a clean timeout into `EFAULT`.
 
-Proves **SM-1** and **SM-2**. Not proven by the M3 gate: SM-3 (no wake
-amplification), SM-4 (bounded wait for large claims), SM-6 (no leaked capacity) and
-SM-8 — SM-3 and SM-8 are M5's and SM-4 is M6's, all proven by the gates below;
-SM-6 remains M7's and is not attempted.
+Proves **a blocked waiter burns no CPU** and **the uncontended fast path makes
+no system call**. Not proven by this gate: no wake amplification, bounded wait
+for large claims, no leaked capacity, and claiming never blocks. The arbiter's
+gate proves no wake amplification and the non-blocking claim, and the
+anti-starvation gate proves bounded wait for large claims, all below; no leaked
+capacity is left to reclamation and is not attempted here.
 
-### What the M5 gate proves
+### What the arbiter gate proves
 
 `tests/test_shm_lease_arbiter_multiprocess.nim`, six real processes at deliberately
 differing virtual bases, one run:
@@ -821,7 +847,8 @@ differing virtual bases, one run:
    nearly the whole budget, four children publish requests that cannot fit and
    **park in the kernel**, the parent waits until every one of them has actually
    parked, and only then releases and runs ONE round. That round grants four and
-   wakes exactly four — `wakes == grants`, with real wake syscalls. This is SM-3.
+   wakes exactly four — `wakes == grants`, with real wake syscalls. This is no wake
+   amplification.
 3. **(b) No waiter is ever woken without its grant**, asserted on both sides of the
    wake and in terms of what _this code_ guarantees rather than what the kernel
    happens to do. Publisher: `wakeCalls ≤ answersPublished` — every wake is issued
@@ -849,16 +876,18 @@ differing virtual bases, one run:
    validates that set's amount but not its membership in the under-counting
    direction; over-counting is caught, as a phantom hold.
 
-The gate's own teeth are a deliberately blind fit test (MV2's
+The gate's own teeth are a deliberately blind fit test (the combiner model's
 `CountOwnProposals = FALSE`) driven through four real parked waiters: it grants 12
 CPU slots out of 8, and the reference replay reports exactly the two decisions it
 would not have taken.
 
-Proves **SM-3** and partial **SM-4** (the arbiter exists and decides with a global
-view; _bounded waiting for large claims_ is the M6 gate below). Not proven here:
-SM-5/SM-6 — no process is killed and nothing is reclaimed, which is M7.
+Proves **no wake amplification** and, partially, **bounded wait for large
+claims** (the arbiter exists and decides with a global view; _bounded waiting_
+itself is the anti-starvation gate below). Not proven here: crash recoverability
+and no leaked capacity — no process is killed and nothing is reclaimed, which is
+the kill-injection gate's job.
 
-### What the M6 gate proves
+### What the anti-starvation gate proves
 
 `tests/test_shm_lease_starvation.nim`, seven real processes at deliberately
 differing virtual bases. Capacity 10 GiB; six claimers each holding or demanding
@@ -883,8 +912,8 @@ be tuned into a gate that passes for free.
    ~29,000/s in the 300 ms after it is released.
 4. **The scan really ran in arrival order**, with rounds that decided a higher slot
    before a lower one so that arrival order demonstrably differed from slot order.
-5. **The same harness FAILS for other policies**, which is the milestone's own
-   requirement: the naive packed-CAS loop, M5's slot-ordered first fit, and a
+5. **The same harness FAILS for other policies**, which the gate itself requires:
+   the naive packed-CAS loop, the arbiter's original slot-ordered first fit, and a
    reservation handed to the wrong request all fail to admit the claim in 4000 ms
    while granting 130,000 small claims in the meantime.
 
@@ -894,12 +923,13 @@ claimer holds until its replacement arrives, without limit) the shipping arm
 every claimer blows its own 3 s deadline. That is the opposite defect, and the
 "throughput recovers" assertion is what catches it.
 
-Proves **SM-4**. Its honest gap is recorded in the test: _arrival order without a
-reservation_ is not a structural control — it starves the claim on an idle host and
-admitted it in 1 of 5 runs under load — so the reservation's necessity is carried by
-the formal tier, where TLC exhibits a fair behaviour in which it never gets in.
+Proves **bounded wait for large claims**. Its honest gap is recorded in the
+test: _arrival order without a reservation_ is not a structural control — it
+starves the claim on an idle host and admitted it in 1 of 5 runs under load — so
+the reservation's necessity is carried by the formal tier, where TLC exhibits a
+fair behaviour in which it never gets in.
 
-### What the M7 gate proves
+### What the kill-injection gate proves
 
 `tests/test_shm_lease_kill_injection.nim` (real forks, real `SIGKILL`) and
 `tests/test_shm_lease_reclaim.nim`.
@@ -941,18 +971,19 @@ the formal tier, where TLC exhibits a fair behaviour in which it never gets in.
 
 Run counts: **22 clean runs of the kill gate** — 10 release-idle, 6 under 2× CPU
 oversubscription (32 spinners on 16 cores), 6 unoptimised — and 14 of the
-reclamation suite, no flake. Proves **SM-5** and **SM-6**.
+reclamation suite, no flake. Proves **crash recoverability** and **no leaked
+capacity**.
 
-The formal half is `verification/tla/shm_lease_reclaim.tla`, which is the model M6
-recorded as owed: the reservation and the combine role **together**, with death and
-reclamation. Its three required-to-fail mutations are the three ways this could have
-been got wrong — no reaper (the capacity leaks and the large claim never fits
-again), no steal (a combiner that died mid-round while a reservation stood wedges
-admission for everybody), and a reaper that fires on a live holder (real overcommit,
-while the ledger-side invariant a naive implementation would check stays happily
-true).
+The formal half is `verification/tla/shm_lease_reclaim.tla`, which is the model
+the anti-starvation work recorded as owed: the reservation and the combine role
+**together**, with death and reclamation. Its three required-to-fail mutations
+are the three ways this could have been got wrong — no reaper (the capacity
+leaks and the large claim never fits again), no steal (a combiner that died
+mid-round while a reservation stood wedges admission for everybody), and a
+reaper that fires on a live holder (real overcommit, while the ledger-side
+invariant a naive implementation would check stays happily true).
 
-### Fast-path cost (M3)
+### Fast-path cost (wait word)
 
 POC-local, Darwin 25.5 / arm64, one release run — read the variance warning in
 `benchmarks/bench_wait.nim` before quoting any of it:
@@ -968,7 +999,7 @@ The middle two rows are the point: skipping the wake syscall when the word recor
 no waiter is ~177x cheaper than issuing it, and that is the case a naive
 implementation gets wrong on _every_ release.
 
-### What the M4 gate proves
+### What the observation-ring gate proves
 
 `tests/test_shm_lease_obs_multiprocess.nim` forks real producer and consumer
 processes at **deliberately differing virtual bases** and asserts, in five phases:
@@ -977,14 +1008,16 @@ processes at **deliberately differing virtual bases** and asserts, in five phase
    THROTTLED. `delivered + dropped == produced` holds exactly, no record is torn,
    each producer's records arrive in order, and the drop count has a **derived lower
    bound** (`produced - capacity - drained`) so "drops happened" is arithmetic
-   rather than luck. Overlap is structural — M2's start barrier plus stop gate — and
-   is asserted BEFORE the drop assertions, so a regression names the cause.
-2. **OS-1, the perturbation measurement** — each child times the same synthetic work
-   with no observation, with a ring append, with an append into a SATURATED ring
-   (the drop path), with a one-way `write(2)` per observation, and with a socket
-   ROUND TRIP per observation. All within one process, in CPU time, with the
-   baseline re-measured inside every repetition and each arm estimated as the MEDIAN
-   of the paired per-repetition differences over 210 repetitions.
+   rather than luck. Overlap is structural — the packed-budget gate's start
+   barrier plus stop gate — and is asserted BEFORE the drop assertions, so a
+   regression names the cause.
+2. **Publishing does not perturb the publisher: the perturbation measurement** —
+   each child times the same synthetic work with no observation, with a ring
+   append, with an append into a SATURATED ring (the drop path), with a one-way
+   `write(2)` per observation, and with a socket ROUND TRIP per observation. All
+   within one process, in CPU time, with the baseline re-measured inside every
+   repetition and each arm estimated as the MEDIAN of the paired per-repetition
+   differences over 210 repetitions.
 
    The bound is **bounded and small, not "indistinguishable"** — observing is
    reproducibly measurable, and a bar demanding indistinguishability is both
@@ -1027,11 +1060,14 @@ processes at **deliberately differing virtual bases** and asserts, in five phase
 5. **No daemon attached** — a child publishes into a ring nobody registered against
    or drains: no failure, no block, every record accepted or counted.
 
-Proves **OS-1**, **OS-2**, **SM-1 (consumer side)** and **SM-2**. Not proven here:
-OS-3..OS-8 (the store, not the transport), SM-3/SM-4/SM-6, and anything about
-producer death mid-publish — kill injection is M7.
+Proves **publishing never blocks, never fails a run and needs no daemon**, **drops
+are counted and surfaced**, **a blocked waiter burns no CPU (consumer side)** and
+**the zero-syscall fast path**. Not proven here: the observation store's own
+guarantees (durable storage, which is not this transport), no wake amplification,
+bounded wait for large claims, no leaked capacity, and anything about producer death
+mid-publish — that is the kill-injection gate's.
 
-### Per-observation cost (M4)
+### Per-observation cost (observation ring)
 
 POC-local, Darwin 25.5 / arm64, ranges across several release runs — read the
 variance warning in `benchmarks/bench_obsring.nim` before quoting any of it:
@@ -1057,7 +1093,8 @@ invocations on this host. Read the variance warning literally: in the two invoca
 taken while the host was busy the SINGLE-producer arm alone read 125-194 ns, so the
 contention ratios are only meaningful between arms measured in the same invocation. That rate is far beyond anything an execution stream can
 generate — one observation per _execution_, not per microsecond — so it bounds the
-substrate rather than the design, and reducing it is what M5's flat combining is
-for. The M4 gate reports it and deliberately does not assert on it.
+substrate rather than the design, and reducing it is what the arbiter's flat
+combining is for. The observation-ring gate reports it and deliberately does not
+assert on it.
 
 Apache-2.0.

@@ -1,4 +1,4 @@
-## **M7 — THE KILL-INJECTION GATE: SIGKILL at every schedule hook.**
+## **THE KILL-INJECTION GATE: SIGKILL at every schedule hook.**
 ## Built with `-d:shmLeaseScheduleHooks --threads:on`.
 ##
 ## MOCKS: none, and the word deserves care in a file about killing things. The
@@ -69,10 +69,11 @@ const
     ##
     ## i.e. of the order of 80 ms, and the timeout half (250 ms) is never reached
     ## because the anchor fires first. The assertion is set at 1 s — roughly 12x —
-    ## for the same reason M6's was set at 8x its measured figure: an assertion has
-    ## to be robust on a loaded host rather than tight, and what gives it teeth is
-    ## the control, not the margin. The control is in the last suite: with the
-    ## anchor half disabled, the SAME kill takes at least the timeout.
+    ## for the same reason the anti-starvation gate's was set at 8x its measured
+    ## figure: an assertion has to be robust on a loaded host rather than tight,
+    ## and what gives it teeth is the control, not the margin. The control is in
+    ## the last suite: with the anchor half disabled, the SAME kill takes at
+    ## least the timeout.
   ParkNs = 20_000_000'i64
 
 var tmpCounter = 0
@@ -120,7 +121,7 @@ proc killHook(p: SchedulePoint) {.gcsafe, raises: [].} =
 
 # ---------------------------------------------------------------------------
 # THE VICTIM'S LOCAL WORKLOAD — the same one-cycle sweep `test_shm_lease_hooks`
-# uses for its coverage assertion, extended with M7's reclamation pass, so every
+# uses for its coverage assertion, extended with the reclamation pass, so every
 # point outside the shared board's combine path is reachable too.
 # ---------------------------------------------------------------------------
 
@@ -284,7 +285,7 @@ proc runVictim(point: SchedulePoint; path: string): RunOutcome =
   doAssert l.storedPointerCheck()
   l.detach()
 
-suite "M7 gate: SIGKILL at EVERY schedule hook":
+suite "kill-injection gate: SIGKILL at EVERY schedule hook":
   test "every hook is reached and killed at, and admission recovers each time":
     var worstRecover = 0'i64
     var worstPoint = low(SchedulePoint)
@@ -310,7 +311,7 @@ suite "M7 gate: SIGKILL at EVERY schedule hook":
       if o.freed != VictimWant: inc leaks
     check killed == ord(high(SchedulePoint)) + 1
     check leaks == 0
-    echo "  [M7] killed at ", killed, " of ", ord(high(SchedulePoint)) + 1,
+    echo "  [kill-injection] killed at ", killed, " of ", ord(high(SchedulePoint)) + 1,
       " hook points; worst recovery ", worstRecover div 1_000_000, " ms at ",
       worstPoint
 
@@ -389,7 +390,7 @@ proc killAtCommitAndRecover(anchorNs, stealNs: int64): int64 =
   doAssert l.noOvercommitAnywhere()
   l.detach()
 
-suite "M7: killed mid-combine while holding the role":
+suite "kill-injection: killed mid-combine while holding the role":
   test "the ANCHOR half is what bounds the recovery, and the control shows it":
     # THE SHIPPED CONSTANTS. The anchor probe fires long before the 250 ms steal
     # timeout, so recovery costs the probe interval and not the timeout.
@@ -400,14 +401,14 @@ suite "M7: killed mid-combine while holding the role":
     # THE CONTROL: constraint 4's anchor half disabled by pushing its interval
     # beyond the timeout, so only the bounded timeout can fire. The SAME kill then
     # costs at least the timeout — which is the measurement that says the anchor
-    # check is load-bearing rather than decorative, and it is exactly what MV2
-    # warns about (`shm_lease_combine_livelock_MC.cfg`: dropping the anchor costs
-    # LIVENESS, never safety).
+    # check is load-bearing rather than decorative, and it is exactly what the
+    # combiner model warns about (`shm_lease_combine_livelock_MC.cfg`: dropping
+    # the anchor costs LIVENESS, never safety).
     let slow = killAtCommitAndRecover(10_000_000_000'i64, DefaultStealAfterNs)
     check slow >= DefaultStealAfterNs
     check slow <= 20 * DefaultStealAfterNs
     check fast * 2 < slow
-    echo "  [M7] recovery from a kill at the commit CAS: anchor ",
+    echo "  [kill-injection] recovery from a kill at the commit CAS: anchor ",
       fast div 1_000_000, " ms, timeout-only control ", slow div 1_000_000, " ms"
 
 # ---------------------------------------------------------------------------
@@ -475,7 +476,7 @@ proc killedReclaimer(point: SchedulePoint; path: string): tuple[
   doAssert q.registerSlot(1)          # the slot really is reusable
   l.detach()
 
-suite "M7: the reclaimer is itself crash-safe":
+suite "kill-injection: the reclaimer is itself crash-safe":
   test "killed before the ledger CAS, the capacity is still held and is recovered":
     let path = freshPath("rk1")
     defer: cleanup(path)
@@ -495,21 +496,22 @@ suite "M7: the reclaimer is itself crash-safe":
     check o.stateAfterKill == rqHolding
 
 # ---------------------------------------------------------------------------
-# M4'S DEBT: a producer killed between its ticket and its publish.
+# THE OBSERVATION RING'S DEBT: a producer killed between its ticket and its publish.
 # ---------------------------------------------------------------------------
 
-suite "M7 / M4 debt: a producer killed mid-publish":
+suite "kill-injection / observation ring debt: a producer killed mid-publish":
   test "no corruption, no torn record — and the wedge is DECLARED, not silent":
-    ## WHAT THIS SETTLES AND WHAT IT DOES NOT. The transport spec requires that a
-    ## producer killed mid-publish "MUST NOT corrupt the ring or strand a partially
-    ## written record", and records the requirement as unmet. This test establishes
+    ## WHAT THIS SETTLES AND WHAT IT DOES NOT. A producer killed mid-publish must
+    ## neither corrupt the ring nor strand a partially written record; the second
+    ## half of that requirement is known to be unmet. This test establishes
     ## the first half and MEASURES the second rather than fixing it:
     ##
     ##   * every record published before the kill is delivered, intact and in
     ##     order, and no torn record is ever returned — that is the release-store
     ##     publication protocol, and it survives a real SIGKILL;
-    ##   * the drain then STOPS at the dead producer's ticket, exactly as M4
-    ##     recorded, and every record behind it is undeliverable;
+    ##   * the drain then STOPS at the dead producer's ticket, exactly as the
+    ##     observation ring's documentation records, and every record behind it
+    ##     is undeliverable;
     ##   * and a window containing it is now `ccTruncated` instead of passing as
     ##     complete, because the stall detector reports it. The drop counter cannot
     ##     see this loss — nothing was dropped and the ring is not full — so
@@ -520,13 +522,14 @@ suite "M7 / M4 debt: a producer killed mid-publish":
     ## ticket's owner is not recorded anywhere — the reservation and the
     ## publication are both inside `nim-shm-queue`'s `pushBlob`, which has no owner
     ## field and no seam between them. This layer therefore has the bounded timeout
-    ## and not the anchor, and M5's finding is precisely that those two halves buy
-    ## different things. A per-ticket owner side table COULD be carried by this
-    ## layer — `reserveTicketWithoutPublish` shows the ticket CAS is reachable from
-    ## here — but it would be a second copy of a reservation protocol the sibling
-    ## library owns, against `obsring`'s single-MPSC-implementation invariant, and
-    ## changing that library's slot format was out of M7's scope. The reasons are
-    ## scope and ownership; see `obsring.nim`'s stranded-ticket section.
+    ## and not the anchor, and the arbiter's finding is precisely that those two
+    ## halves buy different things. A per-ticket owner side table COULD be
+    ## carried by this layer — `reserveTicketWithoutPublish` shows the ticket
+    ## CAS is reachable from here — but it would be a second copy of a
+    ## reservation protocol the sibling library owns, against `obsring`'s
+    ## single-MPSC-implementation invariant, and changing that library's slot
+    ## format was out of the kill-injection work's scope. The reasons are scope
+    ## and ownership; see `obsring.nim`'s stranded-ticket section.
     let path = freshPath("obs-kill")
     defer: cleanup(path)
     var ring = createObsRing(path, 16, 32)

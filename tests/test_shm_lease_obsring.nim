@@ -1,4 +1,4 @@
-## M4 unit tests for the observation ring (`shm_lease/obsring`).
+## Unit tests for the observation ring (`shm_lease/obsring`).
 ##
 ## An invariant is proven only by a test that FAILS when the invariant is
 ## violated, not by inspection.
@@ -6,14 +6,15 @@
 ##
 ## MOCKS: none, and the one place a mock would be tempting is the place it would
 ## destroy the test. The syscall counts come from the KERNEL (`task_info` /
-## `TASK_EVENTS_INFO`, the same counter M3 calibrated); the ring lives in a real
-## file-backed `mmap(MAP_SHARED)` segment; the drops are real ring-full drops
-## against a real capacity; the parked consumer is a real thread really inside the
-## kernel. A fake clock, a fake counter or a fake ring would each test the fake.
+## `TASK_EVENTS_INFO`, the same counter the wait-word suite calibrated); the
+## ring lives in a real file-backed `mmap(MAP_SHARED)` segment; the drops are
+## real ring-full drops against a real capacity; the parked consumer is a real
+## thread really inside the kernel. A fake clock, a fake counter or a fake ring
+## would each test the fake.
 ##
 ## The cross-PROCESS properties — saturation with real producers at differing
 ## `MAP_FIXED` bases, the idle-wakeup count, and the wake-syscall count under a
-## sustained non-empty ring — are the M4 GATE and live in
+## sustained non-empty ring — are the OBSERVATION-RING GATE and live in
 ## `tests/test_shm_lease_obs_multiprocess.nim`. This file is what can be established
 ## without forking.
 ##
@@ -29,23 +30,26 @@
 ##    independence at a second base, and the stored-pointer audit with a negative
 ##    control that forges an absolute pointer and requires the checker to fail.
 ##
-## 3. OS-1 — PUBLISHING NEVER BLOCKS, NEVER FAILS, AND NEEDS NO DAEMON. Includes
+## 3. PUBLISHING NEVER BLOCKS, NEVER FAILS, AND NEEDS NO DAEMON. Includes
 ##    the "no daemon attached" requirement: with nobody draining, publishing keeps
 ##    working and keeps counting, and the client is never told an error.
 ##
-## 4. OS-2 — DROPS ARE COUNTED AND SURFACED. The exact overflow arithmetic, the
+## 4. DROPS ARE COUNTED AND SURFACED. The exact overflow arithmetic, the
 ##    `delivered + dropped == produced` identity, and `windowCompleteness` reporting
 ##    `ccTruncated` for a window that lost records — with the control that a window
 ##    which lost none reports `ccComplete`, so the verdict is not a constant.
 ##    A hostile producer's record whose stored length exceeds `maxRecordLen` is
 ##    retired as `odrMalformed`, counted as a drop, and does not hold back the
-##    records behind it (the transport spec's "untrusted channel" rule).
+##    records behind it (the ring is an untrusted channel: the consumer validates
+##    every record and a bad one costs only itself).
 ##
-## 5. THE SYSCALL COUNTER IS RE-CALIBRATED HERE. M3 calibrated it; this suite does
-##    not inherit that. If the instrument is wrong, every syscall number in M4 is
+## 5. THE SYSCALL COUNTER IS RE-CALIBRATED HERE. The wait-word suite calibrated it;
+##    this suite does not inherit that. If the instrument is wrong, every syscall
+##    number for the observation ring is
 ##    worthless, so it is re-established before it is used.
 ##
-## 6. SM-2 / THE SIGNALLING RULE. Appends into a ring with no idle consumer cost
+## 6. THE ZERO-SYSCALL FAST PATH / THE SIGNALLING RULE. Appends into a ring with no
+##    idle consumer cost
 ##    ZERO wake syscalls, measured against a control arm (`publishForcedSignal`,
 ##    the naive "signal on every append") that costs one per append.
 ##
@@ -102,11 +106,12 @@ proc recOk(buf: openArray[byte]; n: int): bool =
 # ===========================================================================
 
 when not obsRingSupported:
-  suite "M4 portable no-op arm":
+  suite "observation ring: portable no-op arm":
     test "the observation ring reports unavailable rather than failing to build":
       # Windows lands here by design, and `just lint` cross-checks it with
-      # `nim check --os:windows` so the promise cannot bit-rot. See the structures
-      # spec §Windows for the destination this deferral has.
+      # `nim check --os:windows` so the promise cannot bit-rot. The destination of
+      # this deferral is a file-backed `CreateFileMappingW` region plus per-slot
+      # named auto-reset events (see the no-op arm in `shm_lease/obsring`).
       var r = createObsRing("unused", 8, 64)
       check not r.available
       var rec: array[8, byte]
@@ -118,7 +123,7 @@ else:
  # 1 — capability record and geometry
  # =========================================================================
 
- suite "M4 capability record and the layout contract":
+ suite "observation ring: capability record and the layout contract":
   test "the backend, the header geometry, and the cache-line separation":
     check obsRingSupported
     check ObsRingBackend == "shm_queue Layer 1 embedded ring + shm_lease wait word"
@@ -134,8 +139,9 @@ else:
     check ObsSegFormatVersion == 2'u32   # 2: the consumer-pid word is a claim word
 
   test "the segment is sized by the HOST page size, never by a constant 4096":
-    # M2 hard-coded 4096 and paid for it; pages are 16 KiB on Apple Silicon. This
-    # asserts the rounding follows `sysconf(_SC_PAGESIZE)` on whatever host runs it.
+    # The first segment code hard-coded 4096 and paid for it; pages are 16 KiB
+    # on Apple Silicon. This asserts the rounding follows
+    # `sysconf(_SC_PAGESIZE)` on whatever host runs it.
     let ps = pageSize()
     check ps > 0
     for cap in [1, 8, 1024]:
@@ -270,10 +276,10 @@ else:
     r.detach()
 
  # =========================================================================
- # 3 — OS-1: publishing never blocks, never fails, needs no daemon
+ # 3 — publishing never blocks, never fails, needs no daemon
  # =========================================================================
 
- suite "OS-1: publishing never blocks, never fails, and needs no daemon":
+ suite "publishing never blocks, never fails, and needs no daemon":
   test "with NO daemon attached, publishing keeps working and keeps counting":
     let path = freshPath("nodaemon")
     defer: cleanup(path)
@@ -347,10 +353,10 @@ else:
     r.detach()
 
  # =========================================================================
- # 4 — OS-2: drops are counted and surfaced
+ # 4 — drops are counted and surfaced
  # =========================================================================
 
- suite "OS-2: every drop is counted, and a truncated window says so":
+ suite "every drop is counted, and a truncated window says so":
   test "the overflow arithmetic is exact, and completeness follows it":
     let path = freshPath("drops")
     defer: cleanup(path)
@@ -367,7 +373,7 @@ else:
     # One more record than the ring can hold.
     check r.publish(mkRec(2, 999)) == oprDropped
     check r.droppedCount() == 1'u64
-    check r.windowCompleteness(w0) == ccTruncated      # <-- OS-2
+    check r.windowCompleteness(w0) == ccTruncated      # <-- the drop is surfaced
 
     # ...and the loss is visible to a consumer that only sees the delivered rows:
     # `delivered + dropped == produced` EXACTLY, which is what makes a thinned
@@ -454,10 +460,11 @@ else:
 
   test "a ring whose tickets are used up counts the lost record as a drop":
     # The substrate refuses a push at `tail` = 2^64 − 1 with `prExhausted`
-    # (`Shm-Queue-Library.md` §1b "Counters never wrap") and counts no drop of
+    # (nim-shm-queue's counters never wrap: an exhausted ring refuses instead)
+    # and counts no drop of
     # its own. The observation is lost all the same, so `publish` must count it
-    # and the window must read truncated (OS-2). The counters are planted: no
-    # ring reaches them by use.
+    # and the window must read truncated (drops are counted and surfaced). The
+    # counters are planted: no ring reaches them by use.
     let path = freshPath("exhausted")
     defer: cleanup(path)
     var r = createObsRing(path, 8, RecLen)
@@ -486,17 +493,17 @@ else:
     r.detach()
 
  # =========================================================================
- # 5 — the instrument, re-calibrated before M4 uses it
+ # 5 — the instrument, re-calibrated before the observation ring uses it
  # =========================================================================
 
- suite "the syscall counter is re-calibrated before M4 relies on it":
+ suite "the syscall counter is re-calibrated before the observation ring relies on it":
   test "a known number of syscalls moves it by exactly that number":
-    # M3 calibrated this counter. M4 does NOT inherit that: if the instrument is
-    # wrong, every syscall number in this milestone is worthless, and a claim
-    # inherited from a previous milestone is exactly the kind of claim that is never
-    # re-checked.
+    # The wait-word suite calibrated this counter. This suite does NOT inherit
+    # that: if the instrument is wrong, every syscall number for the observation
+    # ring is worthless, and a claim inherited from another suite is exactly the
+    # kind of claim that is never re-checked.
     if not syscallCountAvailable():
-      echo "  [skip] no in-process kernel syscall counter here; M4's SM-2 numbers " &
+      echo "  [skip] no in-process kernel syscall counter here; the observation ring's zero-syscall numbers " &
         "must be taken externally — see `just test-syscalls`"
       check true
     else:
@@ -520,10 +527,10 @@ else:
       echo "  [calibration] 10^6 userspace iterations -> counter moved by ", delta
 
  # =========================================================================
- # 6 — SM-2: the signalling rule costs no syscalls when nobody is idle
+ # 6 — the signalling rule costs no syscalls when nobody is idle
  # =========================================================================
 
- suite "SM-2: appends cost ZERO wake syscalls when no consumer is idle":
+ suite "zero-syscall fast path: appends cost ZERO wake syscalls when no consumer is idle":
   test "N appends -> 0 syscalls; the naive 'signal always' arm -> N syscalls":
     let pathA = freshPath("sig-real")
     let pathB = freshPath("sig-ctl")
@@ -555,12 +562,13 @@ else:
       check realDelta == 0'u64
       check real.signalCount() == 0'u64
       # THE CONTROL that makes the zero a measurement rather than an artefact of a
-      # counter that does not move: the naive implementation the transport spec
-      # names — "signalling unconditionally would restore the syscall this design
-      # removes" — pays one kernel entry per append.
+      # counter that does not move: the naive implementation — signalling
+      # unconditionally, which restores the syscall this design removes — pays
+      # one kernel entry per append.
       check ctlDelta >= uint64(N)
       check ctl.signalCount() == uint64(N)
-      echo "  [SM-2] ", N, " appends -> ", realDelta, " syscalls (signals=",
+      echo "  [zero-syscall fast path] ", N, " appends -> ", realDelta, " syscalls (signals=",
+
         real.signalCount(), "); signal-always control -> ", ctlDelta,
         " syscalls (signals=", ctl.signalCount(), ")"
     ctl.detach()

@@ -5,8 +5,8 @@ C seqlock-publish-vs-read-RELAXED-control
  * acquire load DOWNGRADED TO RELAXED. This is the seqlock a developer writes
  * when "the counter is atomic" is mistaken for "the counter is ordered".
  *
- * MV3's gate requires this: "a relaxed variant of EACH pair MUST produce the
- * torn read under at least one of C11/ARMv8".
+ * The seqlock model requires this: a relaxed variant of EACH pair must produce
+ * the torn read under at least one of C11/ARMv8.
  *
  * RESULT (herd7 7.58, 2026-08-24): **ALLOWED / "Sometimes"**. The reader
  * observes the published even counter and a payload word from before the round.

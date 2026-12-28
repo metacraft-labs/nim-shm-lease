@@ -1,19 +1,20 @@
-## THE M2 GATE — multi-process packed-budget reservation.
+## THE PACKED-BUDGET GATE — multi-process packed-budget reservation.
 ##
-## The gate, as the milestone states it:
-##   "Multi-process test: N processes concurrently claim and release
-##    multi-dimensional reservations (CPU slots, memory in coarse units, process
-##    count, IO weight) against a shared packed budget. Asserts no overcommit ever
-##    observed, no lost update, and total released == total claimed.
-##    Position-independence asserted by mapping the segment at deliberately
-##    different virtual bases (MAP_FIXED probe) in each process."
-##   :proves: SM-7; partial SM-5
+## What this gate demonstrates:
+##   N processes concurrently claim and release multi-dimensional reservations
+##   (CPU slots, memory in coarse units, process count, IO weight) against a
+##   shared packed budget. It asserts that no overcommit is ever observed, that
+##   no update is lost, and that total released == total claimed. Position
+##   independence is asserted by mapping the segment at deliberately different
+##   virtual bases (MAP_FIXED probe) in each process.
+##   Proves: position independence; partially, that a death never corrupts the
+##   structure.
 ##
 ## MOCKS: none, and none are possible — the property under test is cross-process
 ## shared memory, so the test uses `fork`ed processes, a real file-backed
 ## `mmap(MAP_SHARED)` segment, and real `mmap` at real distinct addresses. Threads
 ## would not test this (they share one address space, which is exactly the thing
-## SM-7 says must not be relied on).
+## position independence says must not be relied on).
 ##
 ## HOW EACH GATE CLAUSE IS PROVEN, and why each assertion could actually fail:
 ##
@@ -45,7 +46,7 @@
 ##    word, that claimed units == released units in every dimension, and that one
 ##    further release is REFUSED rather than fabricating capacity.
 ##
-## 4. POSITION INDEPENDENCE (SM-7). The parent reserves one PROT_NONE region before
+## 4. POSITION INDEPENDENCE. The parent reserves one PROT_NONE region before
 ##    forking, so every child inherits it at the same address; child `i` then maps
 ##    the segment with `MAP_FIXED` at `region + i * segmentSize`. The bases are
 ##    therefore distinct BY CONSTRUCTION, not by luck — which matters, because two
@@ -55,14 +56,17 @@
 ##    every operation above came out correct across them. Finally the parent remaps
 ##    the whole segment at yet another base and re-reads every value.
 ##
-## PARTIAL SM-5 (crash-recoverable structure) is what this milestone can honestly
+## PARTIAL CRASH RECOVERABILITY (a death never corrupts the structure) is what this
+## claim path can honestly
 ## claim: every mutation here is a single CAS on a single word, so no process can be
 ## interrupted "half way through" a mutation and no structure can be left
-## inconsistent. What is NOT proven here — and is M7's job — is that a process which
+## inconsistent. What is NOT proven here — and is the reclamation suite's job
+## (`tests/test_shm_lease_reclaim.nim`) — is that a process which
 ## dies while HOLDING a reservation has that reservation reclaimed. This test
 ## demonstrates the opposite, deliberately: the children exit while holding
 ## reservations, and that capacity stays held until someone gives it back. That is
-## the leak SM-6 describes, and it is left visible rather than papered over.
+## the leaked capacity that reclamation exists to prevent, and it is left visible
+## rather than papered over.
 
 import std/[os, posix, strutils, unittest]
 import shm_lease
@@ -105,8 +109,8 @@ const
 type
   ChildReport = object
     ## Reported over a pipe, not through shared memory. Deliberately: a mapped base
-    ## is an ADDRESS, and writing an address into the segment is exactly the SM-7
-    ## violation under test.
+    ## is an ADDRESS, and writing an address into the segment is exactly the
+    ## position-independence violation under test.
     ok: uint64
     childId: uint64
     base: uint64
@@ -519,7 +523,7 @@ proc runHarness(l: var ShmLease; path: string; rounds: int;
 # PART 1 — the gate.
 # ===========================================================================
 
-suite "M2 gate: N processes over one shared packed budget":
+suite "packed-budget gate: N processes over one shared packed budget":
   test "no overcommit, no lost update, released == claimed, differing bases":
     let path = freshPath("gate")
     defer: cleanup(path)
@@ -626,7 +630,7 @@ suite "M2 gate: N processes over one shared packed budget":
       if uint32(rep.minCpu) < minCpuSeen: minCpuSeen = uint32(rep.minCpu)
     check minCpuSeen <= 1'u32            # driven to (near) exhaustion
 
-    # --- 4. POSITION INDEPENDENCE (SM-7): the bases really do differ --------
+    # --- 4. POSITION INDEPENDENCE: the bases really do differ ---------------
     check bases.len == NChildren + 1
     for i in 0 ..< bases.len:
       for j in (i + 1) ..< bases.len:
@@ -663,7 +667,8 @@ suite "M2 gate: N processes over one shared packed budget":
 
     # --- 3. TOTAL RELEASED == TOTAL CLAIMED ---------------------------------
     # Give back, on the dead children's behalf, exactly what they still held.
-    # (That this is necessary at all is SM-6's leak, which M7 owns; here it is the
+    # (That this is necessary at all is the leak that reclamation of a dead
+    # client's reservation removes on the arbiter path; here it is the
     # mechanism that lets the conservation check be exact.)
     for rep in run.reports:
       for _ in 0 ..< int(rep.heldCount):
@@ -732,7 +737,8 @@ suite "M2 gate: N processes over one shared packed budget":
 # PART 2 — the negative control: the SAME harness must FAIL without the fit test.
 # ===========================================================================
 
-suite "M2 gate has teeth: the same harness over a fit-check-free claim":
+suite "packed-budget gate has teeth: the same harness over a fit-check-free claim":
+
   test "a whole-word subtract with no per-dimension fit test IS caught":
     # An invariant is proven only by a test that FAILS when the invariant is
     # violated, not by inspection.

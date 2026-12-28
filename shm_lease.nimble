@@ -14,7 +14,7 @@ requires "nim >= 2.0.0"
 import std/os
 
 proc siblingPaths(): string =
-  ## M4's observation ring builds against `nim-shm-queue`'s Layer 1 ring:
+  ## The observation ring builds against `nim-shm-queue`'s Layer 1 ring:
   ## `$SHM_QUEUE_SRC` when it is set, otherwise the sibling checkout when it is
   ## present (the workspace layout), the same convention `nim-shm-queue` itself
   ## uses for its vendored libraries. A set `SHM_QUEUE_SRC` with no
@@ -44,24 +44,24 @@ task test, "Build + run the nim-shm-lease test suite":
   exec "nim c -r " & nimFlags & siblingPaths() & "tests/test_shm_lease.nim"
   # Every Nim compile in this checkout keeps its nimcache inside the checkout.
   exec "nim c -r " & nimFlags & "tests/test_nimcache_is_worktree_local.nim"
-  # THE M2 GATE: N real processes claiming/releasing against one shared packed
-  # budget, each at a DELIBERATELY DIFFERENT virtual base (MAP_FIXED).
+  # THE PACKED-BUDGET GATE: N real processes claiming/releasing against one shared
+  # packed budget, each at a DELIBERATELY DIFFERENT virtual base (MAP_FIXED).
   exec "nim c -r " & nimFlags & siblingPaths() & "tests/test_shm_lease_multiprocess.nim"
-  # M3: the futex-class blocking wrapper. Capability record, the kernel syscall
-  # counter calibrated before it is trusted, SM-2's two fast paths measured at
-  # zero against a forced-syscall control, spurious-wakeup tolerance, and the
-  # macOS prefault hazard exhibited.
+  # Cross-process waiting: the futex-class blocking wrapper. Capability record, the
+  # kernel syscall counter calibrated before it is trusted, the two fast paths
+  # measured at zero syscalls against a forced-syscall control, spurious-wakeup
+  # tolerance, and the macOS prefault hazard exhibited.
   exec "nim c -r " & nimFlags & siblingPaths() & "tests/test_shm_lease_waitword.nim"
-  # THE M3 GATE: real processes at DELIBERATELY DIFFERENT virtual bases — a waiter
+  # THE WAIT GATE: real processes at DELIBERATELY DIFFERENT virtual bases — a waiter
   # blocks and a second process wakes it, a blocked waiter burns no CPU while a
   # spinning control burns a core, and the fast path costs zero syscalls.
   exec "nim c -r " & nimFlags & siblingPaths() & "tests/test_shm_lease_wait_multiprocess.nim"
-  # M4: the observation ring. Segment format, OS-1 (publishing never blocks, never
-  # fails, needs no daemon), OS-2 (drops counted and surfaced), the syscall counter
+  # The observation ring. Segment format, publishing never blocks, never fails
+  # and needs no daemon, drops counted and surfaced, the syscall counter
   # re-calibrated, and the signalling rule at zero syscalls against a control.
   exec "nim c -r " & nimFlags & siblingPaths() & "tests/test_shm_lease_obsring.nim"
-  # THE M4 GATE: real producers at differing bases saturating the ring while a
-  # throttled consumer drains it, the perturbation measurement against a
+  # THE OBSERVATION-RING GATE: real producers at differing bases saturating the ring
+  # while a throttled consumer drains it, the perturbation measurement against a
   # no-observation control, the zero-wakeup idle window, and the exactly-one signal.
   exec "nim c -r " & nimFlags & siblingPaths() &
     "tests/test_shm_lease_obs_multiprocess.nim"

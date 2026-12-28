@@ -1,6 +1,6 @@
 X86 grant-bump-vs-waiters-x86
 (*
- * MV1 :first_target:, ON THE MODEL THAT DECIDES IT.
+ * THE FIRST ORDERING TARGET, ON THE MODEL THAT DECIDES IT.
  *
  * STATUS: FIXED IN THE SOURCE -- `wakeAll` / `wakeOne` now fence before loading
  * `waiters`, and `grant-bump-vs-waiters-x86-FENCED.litmus` is what the shipped

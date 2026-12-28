@@ -1,10 +1,10 @@
-## A KERNEL-MAINTAINED syscall counter for this process, so SM-2 can be measured
-## instead of argued.
+## A KERNEL-MAINTAINED syscall counter for this process, so the zero-syscall
+## fast path can be measured instead of argued.
 ##
-## Requirement SM-2: *"Zero syscalls when
-## uncontended. The fast path performs an atomic operation and never enters the
-## kernel. **Verified by syscall counting, not by reading code.**"* The emphasis is
-## the campaign's, and it rules out the obvious cheap answer — a counter the
+## The rule: zero syscalls when uncontended. The fast path performs an atomic
+## operation and never enters the kernel, and that is **verified by syscall
+## counting, not by reading code**. The verification clause is the point, and it
+## rules out the obvious cheap answer — a counter the
 ## library increments itself would be measuring its own opinion. What is needed is
 ## a number the KERNEL maintains, so that a syscall the library did not intend to
 ## make still shows up.
@@ -23,7 +23,7 @@
 ## syscall counts), and the alternatives — a `perf_event_open` on the
 ## `raw_syscalls:sys_enter` tracepoint, or a seccomp/ptrace shim — need privileges
 ## a test suite should not assume and would ship as code that has never run.
-## Rather than that, the Linux route is the EXTERNAL tracer the milestone names:
+## Rather than that, the Linux route is an EXTERNAL tracer (`strace`):
 ## `just test-syscalls` runs the fast-path binary under `strace -c -f` and counts
 ## from the outside. `syscallCountAvailable()` returns false there, and the tests
 ## SKIP the in-process assertion loudly rather than passing vacuously.
@@ -51,7 +51,7 @@ static unsigned long long shmLeaseUnixSyscalls(void) {
   return (unsigned long long)info.syscalls_unix;
 }
 
-/* **M8**: the SAME kernel record's context-switch count for this task. The
+/* The SAME kernel record's context-switch count for this task. The
    preemption study needs a witness for "the role holder was taken off a core"
    that does not come from the library's own opinion, for exactly the reason the
    syscall counter above does not: a count this code maintained would measure what
@@ -85,8 +85,9 @@ static unsigned long long shmLeaseContextSwitches(void) {
     if v == high(uint64): 0'u64 else: v
 
   proc contextSwitchCount*(): uint64 =
-    ## **M8**: the kernel's count of context switches for this TASK — the whole
-    ## process, not one thread, which is the granularity `task_info` reports at.
+    ## For the preemption study: the kernel's count of context switches for this
+    ## TASK — the whole process, not one thread, which is the granularity
+    ## `task_info` reports at.
     ##
     ## READ IT AT WINDOW GRANULARITY, NOT PER ROUND. It costs a Mach syscall, so
     ## bracketing a two-microsecond combine round with two of these would measure

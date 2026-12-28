@@ -1,31 +1,33 @@
-## THE M5 GATE — a multi-process flat-combining arbiter whose ROLE MIGRATES.
+## THE ARBITER GATE — a multi-process flat-combining arbiter whose ROLE MIGRATES.
 ##
-## The gate, as the milestone states it:
-##   "Multi-process test where the arbiter role migrates between client processes.
-##    Asserts (a) wakes <= grants under a release that frees capacity for several
-##    waiters, (b) no waiter ever re-checks-and-sleeps (no wake without a grant),
-##    (c) admission decisions are identical to a single-threaded reference
-##    implementation given the same request sequence -- so packing quality is
-##    provably unchanged by making the arbiter migrate."
-##   :proves: SM-3; partial SM-4
+## The gate: a multi-process test where the arbiter role migrates between client
+## processes. It asserts (a) wakes <= grants under a release that frees capacity
+## for several waiters, (b) no waiter ever re-checks-and-sleeps (no wake without a
+## grant), and (c) admission decisions are identical to a single-threaded reference
+## implementation given the same request sequence — so packing quality is provably
+## unchanged by making the arbiter migrate.
+##   :proves: no wake amplification (wakes <= grants); partially, bounded wait
+##            for large claims (the arbiter decides with a global view)
 ##
 ## MOCKS: none, and none are possible. The property under test is that a
 ## SERIALIZATION POINT MIGRATES BETWEEN ADDRESS SPACES, so the test uses `fork`ed
 ## processes, a real file-backed `mmap(MAP_SHARED)` segment, real `mmap` at
 ## deliberately distinct addresses, and the real futex-class park. Threads would
 ## not test this: they share one address space, which is precisely what the design
-## says must not be relied on. The SINGLE-THREADED REFERENCE in PART 3 is not a
-## mock either — it is the specification of the admission policy, written
-## independently of the arbiter and compared against it, which is what the gate's
-## clause (c) asks for.
+## must not rely on: the segment is mapped at a different address in every
+## process. The SINGLE-THREADED REFERENCE in PART 3 is not a mock either — it is
+## the specification of the admission policy, written independently of the
+## arbiter and compared against it, which is what the gate's clause (c) asks
+## for.
 ##
 ## HOW EACH CLAUSE IS PROVEN, AND WHY EACH ASSERTION CAN FAIL:
 ##
 ## 0. THE ROLE REALLY MIGRATES, AND IT IS STRUCTURAL RATHER THAN INCIDENTAL.
-##    M2 paid for this lesson: its gate asserted CAS retries > 0 without forcing
-##    the children to overlap, and ~4% of release runs failed because the children
-##    ran end to end. Timing cannot be fixed with more timing, so there are THREE
-##    gates here, and together they make migration a FACT:
+##    The packed-budget gate paid for this lesson: it asserted CAS retries > 0
+##    without forcing the children to overlap, and ~4% of release runs failed
+##    because the children ran end to end. Timing cannot be fixed with more
+##    timing, so there are THREE gates here, and together they make migration a
+##    FACT:
 ##      1. START BARRIER — no child begins until every child has attached.
 ##      2. COMBINED GATE — each child announces the first round it COMMITS, and
 ##         the parent waits for that announcement from EVERY child.
@@ -89,19 +91,20 @@
 ##    absorbed rather than reported — is stated at `replay` below, along with what
 ##    the reference does and does not share with the arbiter.
 ##
-## M6 CHANGED THE POLICY UNDER THIS GATE, AND THE REFERENCE HAD TO LEARN IT.
+## THE ANTI-STARVATION POLICY CHANGED THE POLICY UNDER THIS GATE, AND THE
+## REFERENCE HAD TO LEARN IT.
 ##    The scan is no longer ascending slot order with no reservation: it runs in
 ##    ARRIVAL ORDER and the first request it cannot grant HOLDS ITS CAPACITY IDLE
-##    for the rest of the round. `referenceAdmit` re-derives both rules from the
-##    specification — it does not call into `shm_lease/arbiter` — and `replay`
+##    for the rest of the round. `referenceAdmit` re-derives both rules from their
+##    statement above — it does not call into `shm_lease/arbiter` — and `replay`
 ##    picks the reservation head by its OWN reading of its OWN decisions, so a
 ##    mutated arbiter cannot drag it onto the same track. Two assertions were
 ##    ADDED and none was weakened: `ticketInversions == 0` (the scan really is
 ##    FIFO) with `slotDescents > 0` beside it (arrival order really did differ
 ##    from slot order in this run, so the first assertion is not vacuous).
 ##
-## WHAT THIS GATE DOES NOT PROVE. M6's bounded wait for a large claim under a
-## small-claim storm is `tests/test_shm_lease_starvation.nim`, not this file; M7's
+## WHAT THIS GATE DOES NOT PROVE. The bounded wait for a large claim under a
+## small-claim storm is `tests/test_shm_lease_starvation.nim`, not this file; the
 ## kill injection and reclamation are out of scope and are not sampled here. A
 ## request that does not fit still stays pending, which is how a waiter exists at
 ## all, and nothing HERE bounds how long it stays that way.
@@ -146,8 +149,8 @@ const
 
   ParentSampleBudget = 20_000
     ## The parent samples the no-overcommit invariant a FIXED number of times, for
-    ## the reason M2's harness gives: a figure that moves with ambient load cannot
-    ## be quoted as a measured property.
+    ## the reason the packed-budget harness gives: a figure that moves with
+    ## ambient load cannot be quoted as a measured property.
 
 type
   ChildMode = enum
@@ -159,8 +162,9 @@ type
     kind: uint16     ## `DecisionKind`, widened so the record has no padding holes
     gen: uint32
     want: uint64
-    ticket: uint64   ## **M6**: the arrival stamp the scan ordered by. The replay
-                     ## checks the ORDER as well as the outcomes — see `replay`.
+    ticket: uint64   ## **anti-starvation**: the arrival stamp the scan ordered
+                     ## by. The replay checks the ORDER as well as the outcomes
+                     ## — see `replay`.
 
   LoggedRound = object
     epoch: uint64
@@ -194,7 +198,7 @@ proc quitChild(code: cint) {.noreturn.} = cExit(code)
 var tmpCounter = 0
 proc freshPath(tag: string): string =
   inc tmpCounter
-  getTempDir() / ("shmlease-m5-" & tag & "-" & $getpid() & "-" & $tmpCounter & ".seg")
+  getTempDir() / ("shmlease-arbiter-" & tag & "-" & $getpid() & "-" & $tmpCounter & ".seg")
 
 proc cleanup(path: string) =
   try: removeFile(path)
@@ -244,8 +248,8 @@ proc stableHeld(v: ArbiterView; ok: var bool): ResourceVec =
   ## INVARIANT OF A NAIVE ONE. Read slot A, watch it be released, watch a new
   ## round grant that capacity to slot B, then read slot B: both are counted and
   ## the sum can exceed the capacity while nothing is wrong. Measured: one sample
-  ## in ~160,000 tripped exactly that. It is the same reason MV2 states
-  ## `BudgetExact` only at `Quiet` rather than at every state.
+  ## in ~160,000 tripped exactly that. It is the same reason the combiner model
+  ## states `BudgetExact` only at `Quiet` rather than at every state.
   ##
   ## The guard makes the sample sound rather than approximate. If the role word
   ## and the combine sequence are unchanged across the scan then NO ROUND
@@ -370,11 +374,11 @@ proc childMain(childId: int; path: string; wantBase: pointer; mode: ChildMode;
   # waited for every child to announce a committed round, and about one run in six
   # a child was answered by its peers so promptly that it never needed to combine
   # at all, so the announcement never came and the gate died at the barrier. That
-  # is the same defect M2 had — a property the gate DEPENDS on left to scheduling —
-  # and the same fix applies: make the child establish it rather than the parent
-  # hope for it. Nothing is handed to anybody: the role is still won by a
-  # contended CAS against five other processes, and `busy`/`lost` in the summary
-  # line are the races it lost on the way.
+  # is the same defect the packed-budget gate had — a property the gate DEPENDS
+  # on left to scheduling — and the same fix applies: make the child establish
+  # it rather than the parent hope for it. Nothing is handed to anybody: the
+  # role is still won by a contended CAS against five other processes, and
+  # `busy`/`lost` in the summary line are the races it lost on the way.
   if mayCombine:
     var committed = false
     var mine = false
@@ -396,7 +400,7 @@ proc childMain(childId: int; path: string; wantBase: pointer; mode: ChildMode;
     # SETTLE THE OBLIGATION REQUEST BEFORE THE MEASURED WORKLOAD BEGINS. Leaving
     # one outstanding would make the first request of the quota fail with
     # `psNotIdle` — the slot is a one-request-at-a-time resource by construction,
-    # which is the very precondition M5 exists to satisfy.
+    # which is the very precondition the arbiter exists to satisfy.
     let drainDeadline = nowNs() + uint64(RequestDeadlineNs)
     while mine and nowNs() < drainDeadline:
       discard c.tryCombine(r)
@@ -411,13 +415,15 @@ proc childMain(childId: int; path: string; wantBase: pointer; mode: ChildMode;
   announceCombined()
 
   # THE PHASE BARRIER. The obligation phase and the measured workload are kept
-  # APART, and the reason is a property of M5 rather than of the harness: the scan
-  # is first-fit in ascending slot order and there is NO anti-starvation — that is
-  # M6, deliberately not implemented here. Overlapping the two phases keeps the
-  # budget saturated, and a high-index slot then waits behind the low-index ones
-  # for as long as the load lasts; measured, it stalled a child past a five-second
+  # APART, and the reason is a property of the arbiter's original policy rather
+  # than of the harness: that scan was first-fit in ascending slot order with NO
+  # anti-starvation. (The scan now runs in arrival order with a reservation head,
+  # and `replay` checks that; see the header.) Overlapping the two phases keeps the
+  # budget saturated, and a high-index slot then waited behind the low-index ones
+  # for as long as the load lasted; measured, it stalled a child past a five-second
   # drain. Separating the phases keeps each one's demand inside the capacity, so
-  # the gate measures the arbiter rather than the starvation M6 owns.
+  # the gate measures the arbiter rather than the starvation the anti-starvation
+  # policy owns.
   var go2Byte: byte
   discard read(go2R, addr go2Byte, 1)
   discard close(go2R)
@@ -529,9 +535,10 @@ type RunResult = object
 
 proc runHarness(l: var ShmLease; path: string; mode: ChildMode): RunResult =
   let segSize = l.segmentSize()
-  # PAGE SIZE IS A HOST PROPERTY — 16 KiB on Apple Silicon — and M2 paid for
-  # assuming otherwise: a `MAP_FIXED` base strided by 4096 is misaligned for 3 of
-  # every 4 children and fails with a silent `EINVAL`.
+  # PAGE SIZE IS A HOST PROPERTY — 16 KiB on Apple Silicon — and the
+  # packed-budget gate paid for assuming otherwise: a `MAP_FIXED` base strided
+  # by 4096 is misaligned for 3 of every 4 children and fails with a silent
+  # `EINVAL`.
   let ps = int(sysconf(SC_PAGESIZE))
   doAssert ps > 0
   let stride = ((segSize + ps - 1) div ps) * ps
@@ -667,12 +674,12 @@ proc runHarness(l: var ShmLease; path: string; mode: ChildMode): RunResult =
 # type, `unpackVec`, and the saturating `-` operator — the vocabulary the logged
 # record is written in, which it could not read without. What it does NOT share is
 # the POLICY: `referenceAdmit` below re-derives the fit test and the ordering from
-# the specification rather than calling `vecFits`, `availableVec` or anything else
-# in `shm_lease/arbiter`, and it keeps its own `refHeld` ledger rather than reading
-# the arbiter's. That is what makes an agreement a cross-check: a bug in the
-# arbiter's decision rule cannot hide inside a shared implementation of it. A bug
-# in `unpackVec` or in saturating subtraction COULD hide, and is not what this
-# gate is for.
+# the policy's stated rules rather than calling `vecFits`, `availableVec` or
+# anything else in `shm_lease/arbiter`, and it keeps its own `refHeld` ledger
+# rather than reading the arbiter's. That is what makes an agreement a
+# cross-check: a bug in the arbiter's decision rule cannot hide inside a shared
+# implementation of it. A bug in `unpackVec` or in saturating subtraction COULD
+# hide, and is not what this gate is for.
 #
 # It is driven by the arbiter's own linearisation order: rounds ascending by
 # epoch (the commit CAS totally orders them), decisions in the order the round
@@ -705,12 +712,14 @@ type
     mismatches: int          ## decisions the reference would not have taken
     phantomHolds: int        ## a slot held that the reference never granted
     heldMismatches: int      ## the arbiter's held sum != the reference's
-    ticketInversions: int    ## **M6**: a round's decisions were NOT in ascending
-                             ## arrival order, i.e. the scan is not FIFO
-    slotDescents: int        ## **M6, the anti-vacuity companion**: adjacent
-                             ## decisions whose SLOT index went down, so arrival
-                             ## order demonstrably differed from slot order in
-                             ## this run and the check above is not vacuous
+    ticketInversions: int    ## **anti-starvation**: a round's decisions were
+                             ## NOT in ascending arrival order, i.e. the scan is
+                             ## not FIFO
+    slotDescents: int        ## **anti-starvation, the anti-vacuity companion**:
+                             ## adjacent decisions whose SLOT index went down,
+                             ## so arrival order demonstrably differed from slot
+                             ## order in this run and the check above is not
+                             ## vacuous
     reservations: int        ## rounds in which the reference itself named a
                              ## reservation head
     firstMismatch: string
@@ -719,10 +728,11 @@ type
 
 proc referenceAdmit(capacity, held, proposed, reserved, want: ResourceVec):
     DecisionKind =
-  ## THE POLICY, in one function, re-derived from the specification rather than
+  ## THE POLICY, in one function, re-derived from its stated rules rather than
   ## from the implementation.
   ##
-  ## **IT LEARNED M6'S RESERVATION, AND IT LEARNED IT INDEPENDENTLY.** Grant iff
+  ## **IT LEARNED THE ANTI-STARVATION RESERVATION, AND IT LEARNED IT
+  ## INDEPENDENTLY.** Grant iff
   ## the request fits what is genuinely free MINUS what this round has already
   ## granted MINUS what is being HELD IDLE for the round's reservation head;
   ## refuse outright iff it could never fit an idle machine; otherwise wait. The
@@ -768,7 +778,8 @@ proc replay(rounds: seq[LoggedRound]; capacity: ResourceVec): ReplayResult =
         result.firstMismatch = "epoch " & $rd.epoch & ": held " & $unpackVec(rd.held) &
           " but the reference says " & $held
     # (4) EVERY DECISION IS THE ONE THE REFERENCE WOULD HAVE TAKEN — and, since
-    #     M6, IN THE ORDER THE POLICY SAYS THEY MUST BE TAKEN IN.
+    #     the anti-starvation policy, IN THE ORDER THE POLICY SAYS THEY MUST BE
+    #     TAKEN IN.
     #
     #     THE ORDER MATTERS INDEPENDENTLY OF THE OUTCOMES, and that is why it is
     #     checked separately. The reference follows whatever order the round hands
@@ -846,7 +857,7 @@ proc ownerSequence(rounds: seq[LoggedRound]): (int, int) =
 # PART 1 — the gate.
 # ===========================================================================
 
-suite "M5 gate: the arbiter role migrates between processes":
+suite "arbiter gate: the arbiter role migrates between processes":
   test "migration, wakes <= grants, no wake without a grant, decisions identical":
     let path = freshPath("gate")
     defer: cleanup(path)
@@ -907,7 +918,8 @@ suite "M5 gate: the arbiter role migrates between processes":
     check owners == NChildren
     check changes >= NChildren - 1
     # Every child's mapping was at its own virtual base, so the role migrated
-    # between ADDRESS SPACES and not merely between handles (SM-7 carried forward).
+    # between ADDRESS SPACES and not merely between handles (position
+    # independence carried forward).
     check bases.len == NChildren + 1
     for i in 0 ..< bases.len:
       for j in (i + 1) ..< bases.len:
@@ -918,10 +930,10 @@ suite "M5 gate: the arbiter role migrates between processes":
     # whether any are lost is a question about this host's scheduler, not about
     # the protocol. Measured over 40 runs of this gate: `busy` ranged 0..280 and
     # `lost` 0..19, and two release runs had both at zero while every structural
-    # claim below held. That is precisely the defect M2 was failed for — a
-    # property the gate DEPENDS on left to scheduling — reintroduced as an
-    # incidental counter. The claim it was reaching for is already carried, and
-    # carried STRUCTURALLY, by `owners == NChildren` and
+    # claim below held. That is precisely the defect the packed-budget gate was
+    # failed for — a property the gate DEPENDS on left to scheduling —
+    # reintroduced as an incidental counter. The claim it was reaching for is
+    # already carried, and carried STRUCTURALLY, by `owners == NChildren` and
     # `changes >= NChildren - 1` above: every child personally owned the role
     # while every other child was still inside its loop, so the serialization
     # point provably moved between six live address spaces. The two numbers stay
@@ -983,13 +995,14 @@ suite "M5 gate: the arbiter role migrates between processes":
     # requests pending, which is where a packing decision is actually taken.
     check rr.grants > 0
     check rr.pendingCount > 0
-    # --- 5b. (M6) THE SCAN RAN IN ARRIVAL ORDER ------------------------------
+    # --- 5b. (anti-starvation) THE SCAN RAN IN ARRIVAL ORDER -----------------
     # A policy regression to slot order would leave every decision defensible and
     # still starve, so the ORDER is asserted directly. `slotDescents > 0` is the
     # anti-vacuity half — it says arrival order and slot order really did differ
     # in this run — and its own teeth (the same two numbers with the ordering
-    # switched off) are in the M6 unit suite and the M6 gate, which control the
-    # publication order instead of inheriting it from six racing children.
+    # switched off) are in the anti-starvation unit suite and gate, which
+    # control the publication order instead of inheriting it from six racing
+    # children.
     check rr.ticketInversions == 0
     check rr.slotDescents > 0
 
@@ -1006,7 +1019,7 @@ suite "M5 gate: the arbiter role migrates between processes":
       if ((finalMask shr s) and 1'u64) == 1'u64:
         check uint8(s) in rr.finalHeldSlots
 
-    echo "  [m5 gate] children=", NChildren, " rounds=", rounds.len,
+    echo "  [arbiter gate] children=", NChildren, " rounds=", rounds.len,
       " owners=", owners, " owner-changes=", changes,
       " steals=", st.steals, " fenced=", st.roundsFenced,
       " busy=", st.roundsBusy, " lost=", st.roundsLost,
@@ -1197,7 +1210,7 @@ proc toLogged(r: CombineRound): LoggedRound =
       kind: uint16(ord(r.decisions[i].kind)), gen: r.decisions[i].gen,
       want: r.decisions[i].want, ticket: r.decisions[i].ticket)
 
-suite "M5 gate (a): a release that frees capacity for several waiters":
+suite "arbiter gate (a): a release that frees capacity for several waiters":
   test "one round grants four parked waiters and wakes exactly four":
     let path = freshPath("release")
     defer: cleanup(path)
@@ -1221,7 +1234,7 @@ suite "M5 gate (a): a release that frees capacity for several waiters":
     check sc.wokenWithAnswer > 0'u64           # waiters really were woken...
     check sc.incomplete == 0'u64               # ...and every one found its answer
     check vecFits(l.arbiterView().heldSum(), MachineCap)
-    echo "  [m5 (a)] waiters=", NWaiters, " grants=", r.grants,
+    echo "  [arbiter (a)] waiters=", NWaiters, " grants=", r.grants,
       " wakes=", r.wakes, " wake-syscalls=", r.wakeSyscalls,
       " parks=", sc.parks, " woken-with-answer=", sc.wokenWithAnswer,
       " incomplete=", sc.incomplete, " spurious=", sc.spurious
@@ -1231,7 +1244,7 @@ suite "M5 gate (a): a release that frees capacity for several waiters":
 # PART 3 — the same workload with a SINGLE combiner.
 # ===========================================================================
 
-suite "M5 gate (c): packing is unchanged by making the arbiter migrate":
+suite "arbiter gate (c): packing is unchanged by making the arbiter migrate":
   test "a single-combiner run has ONE owner and the SAME reference agreement":
     # Two things at once, and both matter. It is the TEETH for PART 1's migration
     # assertion — the identical harness with one permitted combiner produces
@@ -1272,7 +1285,7 @@ suite "M5 gate (c): packing is unchanged by making the arbiter migrate":
     var errs: uint64 = 0
     for rep in run.reports: errs += rep.errors + rep.deadlineMisses
     check errs == 0'u64
-    echo "  [m5 single-combiner] rounds=", rounds.len, " owners=", owners,
+    echo "  [arbiter single-combiner] rounds=", rounds.len, " owners=", owners,
       " changes=", changes, " decisions=", rr.decisions,
       " mismatches=", rr.mismatches
     l.detach()
@@ -1281,7 +1294,7 @@ suite "M5 gate (c): packing is unchanged by making the arbiter migrate":
 # PART 4 — the reference has teeth.
 # ===========================================================================
 
-suite "M5 gate has teeth: the reference CATCHES a broken fit test":
+suite "arbiter gate has teeth: the reference CATCHES a broken fit test":
   test "a round blind to its own proposals diverges from the reference":
     # An invariant is proven only by a test that FAILS when the invariant is
     # violated. The reference replay is the gate's clause (c), so it needs a run
@@ -1291,7 +1304,7 @@ suite "M5 gate has teeth: the reference CATCHES a broken fit test":
     # The scenario is the same controlled one as clause (a) and the divergence is
     # STRUCTURAL rather than lucky: four real waiter processes each ask for 3 CPU
     # slots against a capacity of 8, all four are parked before the round starts,
-    # and the round's fit test is blind to its own proposals — MV2's
+    # and the round's fit test is blind to its own proposals — the combiner model's
     # `CountOwnProposals = FALSE`, `shm_lease_combine_fit_MC.cfg`. Every one of the
     # four fits the view the round STARTED with, so all four are granted: 12 slots
     # out of 8. The reference grants two and leaves two pending, and reports the
@@ -1312,7 +1325,7 @@ suite "M5 gate has teeth: the reference CATCHES a broken fit test":
     let rr = replay(@[toLogged(sc.round)], MachineCap)
     check rr.decisions == NWaiters
     check rr.mismatches == NWaiters - 2           # <-- the detector fires
-    echo "  [m5 negative control] blind fit test: ", rr.mismatches,
+    echo "  [arbiter negative control] blind fit test: ", rr.mismatches,
       " of ", rr.decisions, " decisions diverged from the reference; first: ",
       rr.firstMismatch
 

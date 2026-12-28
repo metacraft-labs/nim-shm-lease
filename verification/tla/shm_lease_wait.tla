@@ -12,7 +12,7 @@
 (*                                                                         *)
 (*  1. THE KERNEL'S ATOMIC COMPARE-AND-PARK is a distinct step from the     *)
 (*     waiter's userspace re-check (`WPark`), and it re-reads the word. The  *)
-(*     spec insists the lost-wakeup guard is the kernel's compare and NOT   *)
+(*     lost-wakeup guard is, by design, the kernel's compare and NOT        *)
 (*     the userspace re-check; both are present here as separate steps, so   *)
 (*     which one does the work is a checkable question rather than a claim. *)
 (*                                                                         *)
@@ -35,12 +35,12 @@
 (*  5. AN OPTIONAL, EXPLICIT, ONE-PAIR STORE BUFFER (`AllowStoreLoadReorder`) *)
 (*     models x86-TSO store-load reordering FOR THE PUBLISHER'S PAIR ONLY:  *)
 (*     the release store of `value` followed by the seq-cst load of         *)
-(*     `waiters` in `wakeAll`. This is the pair `:first_target:` suspects.   *)
-(*     READ THE CAVEAT: this is a HAND-BUILT approximation of one memory    *)
-(*     model for one pair, not a validated memory model. It can show a      *)
-(*     window is REACHABLE; only herd7/litmus can pronounce on whether the  *)
-(*     shipped annotations forbid it on a given architecture. Nothing in    *)
-(*     this module is a substitute for the litmus tier.                     *)
+(*     `waiters` in `wakeAll`. This pair is the lost-wakeup suspect. READ   *)
+(*     THE CAVEAT: this is a HAND-BUILT approximation of one memory model   *)
+(*     for one pair, not a validated memory model. It can show a window is  *)
+(*     REACHABLE; only herd7/litmus can pronounce on whether the shipped    *)
+(*     annotations forbid it on a given architecture. Nothing in this       *)
+(*     module is a substitute for the litmus tier.                          *)
 (*                                                                         *)
 (*  6. `FenceAfterBump` models the remedy: a seq-cst fence (or a seq-cst    *)
 (*     store) between the value bump and the load of `waiters`, which is    *)
@@ -66,8 +66,9 @@
 (*    same predicate, so any interleaving between them is equivalent to one *)
 (*    before or after -- collapsing them removes states, not behaviours.     *)
 (*                                                                         *)
-(*  - ONE GRANTOR. M5's migrating combiner role, where several processes    *)
-(*    may publish grants, is MV2 and is deliberately not modelled here.      *)
+(*  - ONE GRANTOR. The arbiter's migrating combiner role, where several     *)
+(*    processes may publish grants, is the combiner model's subject and is  *)
+(*    deliberately not modelled here.                                       *)
 (***************************************************************************)
 EXTENDS Integers, Sequences, FiniteSets
 
@@ -139,7 +140,7 @@ WDone(w) ==
                  mismatch, pcG, j, wakes, grants, spuriousLeft, wprobe>>
 
 WFastPath(w) ==
-  \* The word already differs: ONE atomic load, `wrNotEqual`, NO syscall (SM-2).
+  \* The word already differs: ONE atomic load, `wrNotEqual`, NO syscall.
   /\ pcW[w] = "loop"
   /\ lastSeen[w] # TotalGrants(w)
   /\ value[w] # lastSeen[w]
@@ -316,8 +317,8 @@ GDrain ==
 Drained == \A w \in Waiters : pend[w] = NoPend
 
 GLoadFast ==
-  \* Step 3, the WAKER'S FAST PATH (SM-2): `waiters` is zero, so NO SYSCALL.
-  \* This is the load `:first_target:` is about: reached with the value bump
+  \* Step 3, the WAKER'S FAST PATH: `waiters` is zero, so NO SYSCALL.
+  \* This is the load the lost-wakeup question is about: reached with the value bump
   \* possibly still in the store buffer unless `FenceAfterBump`.
   /\ pcG = "gLoad"
   /\ (Drained \/ ~FenceAfterBump)
@@ -407,15 +408,15 @@ Wedged(w) ==
 NoLostWakeup == \A w \in Waiters : ~Wedged(w)
 
 WakesLEGrants == wakes <= grants
-  \* SM-3, no wake amplification: each grant wakes at most once.
+  \* No wake amplification: each grant wakes at most once.
 
 WakeImpliesGrant == \A w \in Waiters :
                       pcW[w] = "gotGrant" => seen[w] > lastSeen[w]
   (*************************************************************************)
   (* A waiter only ever LEAVES the wait because its own word moved forward, *)
   (* i.e. because a grant was published to it -- never merely because it was *)
-  (* woken. Wake-then-retry, which the spec calls a defect rather than an   *)
-  (* alternative, would violate this.                                      *)
+  (* woken. Wake-then-retry, which is a defect rather than an alternative,   *)
+  (* would violate this.                                                     *)
   (*************************************************************************)
 
 GrantPayloadCoherent == \A w \in Waiters : ~mismatch[w]

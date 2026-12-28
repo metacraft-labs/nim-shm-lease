@@ -1,14 +1,15 @@
-## `nim-shm-lease` **M3** — a futex-class cross-process blocking wrapper.
+## `nim-shm-lease` — a futex-class cross-process blocking wrapper.
 ##
-## It waits without spinning. This module implements milestone M3, whose gate
-## lives in `tests/test_shm_lease_wait_multiprocess.nim`.
+## It waits without spinning. Its acceptance gate lives in
+## `tests/test_shm_lease_wait_multiprocess.nim`.
 ##
 ## WHY THIS EXISTS. The whole motivation for shared memory is to remove IPC
 ## waiting from process startup, and a busy wait would *defeat* that motivation
 ## rather than serve it: a build is CPU-saturated by design, so a spinning waiter
-## steals a core from the very actions it waits for. That is SM-1, and it is an
-## INVARIANT rather than a quality goal. The complementary property is SM-2: the
-## uncontended path must be pure userspace — one atomic operation, no syscall —
+## steals a core from the very actions it waits for. So a blocked waiter burns no
+## CPU, and that is an INVARIANT rather than a quality goal. The complementary
+## property is that the uncontended fast path makes no system call: it must be pure
+## userspace — one atomic operation, no syscall —
 ## because a design that entered the kernel on every uncontended operation would
 ## have reinstated the cost it set out to remove.
 ##
@@ -21,8 +22,8 @@
 ##     userspace first. With no registered waiter there is nobody to wake:
 ##     return `wkNoWaiters` having executed one seq-cst fence, one atomic load and
 ##     NO syscall. The fence is what makes skipping the syscall sound rather than
-##     merely cheap — see `waitOn`'s docstring — and it is not a syscall, so SM-2
-##     is unaffected by it.
+##     merely cheap — see `waitOn`'s docstring — and it is not a syscall, so the
+##     zero-syscall fast path is unaffected by it.
 ##
 ## Both are MEASURED, not asserted: `tests/test_shm_lease_waitword.nim` reads a
 ## kernel-maintained syscall counter (`shm_lease/syscount`) across a large batch of
@@ -38,8 +39,9 @@
 ##   | +4     | u32 waiters | number of parked waiters; what gates the wake syscall |
 ##
 ## Nothing here is an address, so a wait word is correct at whatever virtual base
-## each process happens to map it (SM-7) — and the blocking still works across
-## those differing bases, which is the property M3's gate exists to prove.
+## each process happens to map it (position independence) — and the blocking still
+## works across those differing bases, which is the property this module's gate
+## exists to prove.
 ##
 ## PLATFORM SUPPORT (verified on this repo's host; see the capability record in
 ## `README.md`):
@@ -48,8 +50,9 @@
 ##     `FUTEX_PRIVATE_FLAG`. A shared futex keys on the underlying **inode +
 ##     offset**, not the virtual address, which is exactly what lets a file-backed
 ##     segment mapped at a different base in every process still block correctly.
-##     The campaign says to ASSERT this rather than assume it, so `wsProcessLocal`
-##     below exists purely so the gate can show that the private variant does NOT
+##     That keying must be ASSERTED, not assumed, because the private variant
+##     keys on the virtual address and silently never wakes another process;
+##     `wsProcessLocal` below exists purely so the gate can show that it does NOT
 ##     wake across processes.
 ##   * **macOS 14.4+** — `os_sync_wait_on_address` / `os_sync_wake_by_address_any`
 ##     / `os_sync_wake_by_address_all` with `OS_SYNC_WAIT_ON_ADDRESS_SHARED`. The
@@ -64,23 +67,25 @@
 ## THE PREFAULT HAZARD — MEASURED, NOT THEORETICAL. On macOS,
 ## `os_sync_wait_on_address` returns **`EFAULT` when the page holding the wait word
 ## has not yet been faulted into the CALLING process**, even though the mapping is
-## valid and an ordinary load from it would succeed. This bites exactly where M3
-## lives: a child that inherits or re-maps a segment across `fork` has a valid
-## mapping with no populated PTE, so a park issued before any access to the word
-## fails instantly instead of blocking — which reads as "the wait primitive does
-## not work" rather than as a paging detail. Reproduced on Darwin 25.5 / arm64,
-## 2026-07-31: an untouched `MAP_FIXED` mapping gives `EFAULT` immediately, and the
-## SAME address after a single atomic load blocks and times out correctly.
-## `waitOn` therefore touches the word before parking, and `parkRaw` exists so
-## `tests/test_shm_lease_waitword.nim` can demonstrate the failure rather than
-## leave the guard as an unfalsifiable comment.
+## valid and an ordinary load from it would succeed. This bites exactly where
+## this module lives: a child that inherits or re-maps a segment across `fork`
+## has a valid mapping with no populated PTE, so a park issued before any access
+## to the word fails instantly instead of blocking — which reads as "the wait
+## primitive does not work" rather than as a paging detail. Reproduced on Darwin
+## 25.5 / arm64, 2026-07-31: an untouched `MAP_FIXED` mapping gives `EFAULT`
+## immediately, and the SAME address after a single atomic load blocks and times
+## out correctly. `waitOn` therefore touches the word before parking, and
+## `parkRaw` exists so `tests/test_shm_lease_waitword.nim` can demonstrate the
+## failure rather than leave the guard as an unfalsifiable comment.
 ##
-## WHAT M3 IS NOT. There is no admission policy here, no arbiter, and no grant
-## assignment. `RunQuota-Shared-Memory-Transport.md` §"4. Grant-then-wake, never
-## wake-then-retry" requires the releasing party to ASSIGN capacity and wake only
-## the waiters it granted; that is the flat-combining arbiter of M5, and this
-## module is the blocking primitive it will be built on. What M3 does own is the
-## rule that makes grant-then-wake implementable: **each waiter gets its own wait
+## WHAT THIS MODULE IS NOT. There is no admission policy here, no arbiter, and no
+## grant assignment. Admission follows GRANT-THEN-WAKE, NEVER WAKE-THEN-RETRY: the
+## releasing party ASSIGNS the freed capacity and wakes only the waiters it granted,
+## rather than waking everybody to race for it again (which would be a thundering
+## herd that admits whoever wins, not whoever was owed). That assignment is the
+## flat-combining arbiter's job, and this module is the blocking primitive it is
+## built on. What this module does own is the rule that makes grant-then-wake
+## implementable: **each waiter gets its own wait
 ## word** (a shared wait word reintroduces the thundering herd by construction),
 ## which is why `WaitSegment` below is an array of per-waiter slots rather than one
 ## global word.
@@ -115,10 +120,11 @@ type
     ## Which keying the primitive uses.
     ##
     ## `wsProcessLocal` is NOT an optimisation offered to callers — it is here so
-    ## the gate can prove `wsShared` is load-bearing. The campaign requires the
-    ## cross-process keying rule to be ASSERTED rather than assumed, and the way to
-    ## assert it is to show that the process-local variant, at the same file offset
-    ## in the same shared mapping, does NOT receive a cross-process wake.
+    ## the gate can prove `wsShared` is load-bearing. The cross-process keying
+    ## rule must be ASSERTED, not assumed, because getting it wrong fails
+    ## silently (a wait that is never woken), and the way to assert it is to
+    ## show that the process-local variant, at the same file offset in the same
+    ## shared mapping, does NOT receive a cross-process wake.
     wsShared        ## futex without `FUTEX_PRIVATE_FLAG`; `OS_SYNC_*_SHARED`
     wsProcessLocal  ## `FUTEX_*_PRIVATE`; `OS_SYNC_WAIT_ON_ADDRESS_NONE`
 
@@ -135,8 +141,8 @@ type
     wkNobodyParked  ## the wake syscall WAS issued but found nobody inside the
                     ## kernel — a waiter had registered without having parked yet.
                     ## Distinguished from `wkNoWaiters` on purpose: one of these
-                    ## costs a syscall and the other does not, and SM-2 is about
-                    ## exactly that difference
+                    ## costs a syscall and the other does not, and the
+                    ## zero-syscall fast path is about exactly that difference
     wkUnavailable
     wkError         ## the wake syscall failed; see `waitWordLastErrno`
 
@@ -146,9 +152,10 @@ var waitWordLastErrno* {.threadvar.}: cint
 
 # --- observability counters --------------------------------------------------
 #
-# These are a CROSS-CHECK, not the proof. SM-2 is proven by the kernel's own
-# syscall counter (`shm_lease/syscount`); these say what this library BELIEVES it
-# did, and a test that finds the two disagreeing has found a bug in one of them.
+# These are a CROSS-CHECK, not the proof. The zero-syscall fast path is proven by
+# the kernel's own syscall counter (`shm_lease/syscount`); these say what this
+# library BELIEVES it did, and a test that finds the two disagreeing has found a bug
+# in one of them.
 var
   wwFastWaits* {.threadvar.}: uint64   ## `waitOn` calls that returned without parking
   wwParks* {.threadvar.}: uint64       ## wait syscalls actually issued
@@ -262,7 +269,7 @@ static int shmLeaseWwAvailable(void) { return 1; }
    a shared futex keys on the underlying INODE + OFFSET rather than on the virtual
    address, so a file-backed segment mapped at a different base in every process
    still yields the same futex key -- which is what lets position independence
-   (SM-7) and cross-process blocking coexist. The PRIVATE variant, keyed on
+   and cross-process blocking coexist. The PRIVATE variant, keyed on
    (mm, address), is reachable only through `shared == 0` and exists so the gate
    can show it does NOT wake across processes. */
 static int shmLeaseWwPark(void *addr, uint32_t value, long long timeoutNs,
@@ -432,10 +439,10 @@ static int shmLeaseWwWake(void *addr, int all, int shared, int *errOut) {
     ## Block until the word differs from `expected`, a wake arrives, or the bounded
     ## timeout elapses. `timeoutNs <= 0` means block indefinitely.
     ##
-    ## THE FAST PATH (SM-2): if the word already differs, this performs ONE atomic
-    ## load and returns `wrNotEqual` — no syscall, no waiter registration, no
-    ## contention on the waiter count. That is the uncontended case, and it is the
-    ## case the design exists to make cheap.
+    ## THE FAST PATH (no system call): if the word already differs, this performs
+    ## ONE atomic load and returns `wrNotEqual` — no syscall, no waiter
+    ## registration, no contention on the waiter count. That is the uncontended
+    ## case, and it is the case the design exists to make cheap.
     ##
     ## THE SLOW PATH: register as a waiter, RE-CHECK, and only then park.
     ##
@@ -500,8 +507,8 @@ static int shmLeaseWwWake(void *addr, int all, int shared, int *errOut) {
   proc wakeAll*(base: ShmBase; off: int; scope: WaitScope = wsShared): WakeResult =
     ## Wake every waiter parked on this word.
     ##
-    ## THE FAST PATH (SM-2): with no registered waiter this performs one atomic
-    ## load and returns `wkNoWaiters` — no syscall. That matters more than it
+    ## THE FAST PATH (no system call): with no registered waiter this performs one
+    ## atomic load and returns `wkNoWaiters` — no syscall. That matters more than it
     ## looks: the uncontended case is the common one, and a wake that entered the
     ## kernel unconditionally would reinstate the per-operation syscall this whole
     ## design removes. (Measured: an unconditional `os_sync_wake_by_address_all`
@@ -523,12 +530,13 @@ static int shmLeaseWwWake(void *addr, int all, int shared, int *errOut) {
     wakeRaw(base, off, all = true, scope = scope)
 
   proc wakeOne*(base: ShmBase; off: int; scope: WaitScope = wsShared): WakeResult =
-    ## Wake at most one waiter. This is the shape M5's grant-then-wake needs: the
-    ## arbiter assigns capacity to a specific waiter and wakes only that waiter, so
-    ## wakes never exceed grants (SM-3) and no herd forms.
+    ## Wake at most one waiter. This is the shape the arbiter's grant-then-wake
+    ## needs: the arbiter assigns capacity to a specific waiter and wakes only that
+    ## waiter, so wakes never exceed grants (no wake amplification) and no herd
+    ## forms.
     ##
-    ## Same fence, same reason as `wakeAll` — and it matters MORE here, because M5
-    ## reaches this path once per grant.
+    ## Same fence, same reason as `wakeAll` — and it matters MORE here, because the
+    ## arbiter reaches this path once per grant.
     fullFence()
     if loadU32SeqCst(base, off + WwOffWaiters) == 0:
       inc wwFastWakes
@@ -585,14 +593,14 @@ static int shmLeaseWwWake(void *addr, int all, int shared, int *errOut) {
   # A file-backed segment of PER-WAITER wait slots.
   # ===========================================================================
   #
-  # `RunQuota-Shared-Memory-Transport.md` §"4. Grant-then-wake": "Each waiter MUST
-  # have its own result slot and its own wait word. A shared wait word
-  # reintroduces the herd by construction." So the segment is an ARRAY of slots
-  # from the start, even though M3 only proves block/wake on one of them.
+  # Grant-then-wake needs each waiter to have its own result slot and its own wait
+  # word: a shared wait word reintroduces the thundering herd by construction. So
+  # the segment is an ARRAY of slots from the start, even though this module's own
+  # tests prove block/wake on only one of them.
   #
-  # The engineering playbook is the same one M2 established and the design spec
-  # requires: file-backed `mmap(MAP_SHARED)`, offsets only, publish-before-write,
-  # boot-id + pid + start-time anchoring.
+  # The engineering playbook is the same one the lease segment established, and
+  # every segment in this library follows it: file-backed `mmap(MAP_SHARED)`,
+  # offsets only, publish-before-write, boot-id + pid + start-time anchoring.
 
   import ./anchor
 
@@ -617,21 +625,21 @@ static int shmLeaseWwWake(void *addr, int all, int shared, int *errOut) {
     WslOffValue* = 0        ## u32 — the wait word's compared value (a grant seq)
     WslOffWaiters* = 4      ## u32 — the wait word's waiter count
     WslOffPayload* = 8      ## u64 — the grant, published BEFORE the value bump
-    WslOffReserved1* = 16   ## u64 reserved (M5: per-waiter result slot)
-    WslOffReserved2* = 24   ## u64 reserved (M7: owner anchor / deadline)
+    WslOffReserved1* = 16   ## u64 reserved (arbiter: per-waiter result slot)
+    WslOffReserved2* = 24   ## u64 reserved (reclamation: owner anchor / deadline)
     WaitSlotSize* = 32
 
   proc pageSize*(): int {.inline.} =
     ## The host page size, asked rather than assumed.
     ##
-    ## M2 hard-coded 4096 in two places and paid for it: pages are 16 KiB on Apple
-    ## Silicon, so a `MAP_FIXED` probe strided by 4096 produced a silent `EINVAL`
-    ## for every base that was not a multiple of 4. That hazard is carried forward
-    ## into M3 by the milestone's `:notes:` precisely because this module's gate has
-    ## the same differing-bases requirement. `leaseSegmentSize` in M2 still rounds
-    ## to 4 KiB (its `:deferred:` (9), which wants a format bump); this NEW segment
-    ## has no such compatibility constraint, so it is page-sized correctly from the
-    ## start.
+    ## The lease segment's code hard-coded 4096 in two places and paid for it:
+    ## pages are 16 KiB on Apple Silicon, so a `MAP_FIXED` probe strided by 4096
+    ## produced a silent `EINVAL` for every base that was not a multiple of 4. That
+    ## hazard is carried forward here deliberately, because this module's gate has
+    ## the same differing-bases requirement. `leaseSegmentSize` still rounds to
+    ## 4 KiB (a deferred fix, because changing it wants a format bump); this NEW
+    ## segment has no such compatibility constraint, so it is page-sized correctly
+    ## from the start.
     let ps = int(sysconf(SC_PAGESIZE))
     if ps > 0: ps else: 4096
 
@@ -664,10 +672,10 @@ static int shmLeaseWwWake(void *addr, int all, int shared, int *errOut) {
   proc mapFd(fd: cint; size: int; wantBase: pointer): ShmBase =
     ## `MAP_FIXED` when `wantBase` is non-nil — the caller must have reserved the
     ## range (typically one pre-`fork` `PROT_NONE` region). This is a first-class
-    ## API for the same reason it is in M2: "blocking still works across differing
-    ## bases" is only PROVABLE if the test can choose the bases, and two forked
-    ## children both calling `mmap(nil, ...)` would very likely land at the same
-    ## address and prove nothing.
+    ## API for the same reason it is for the lease segment: blocking still works
+    ## across differing bases is only PROVABLE if the test can choose the bases, and
+    ## two forked children both calling `mmap(nil, ...)` would very likely land at
+    ## the same address and prove nothing.
     if wantBase != nil:
       let pf = mmap(wantBase, size, PROT_READ or PROT_WRITE,
         MAP_SHARED or MAP_FIXED, fd, 0)
@@ -834,7 +842,7 @@ static int shmLeaseWwWake(void *addr, int all, int shared, int *errOut) {
     ## acknowledge the FIRST value: one grant is delivered twice and one is never
     ## delivered at all. The release/acquire pairing above does not help — it makes
     ## the payload that accompanies a bump visible, and says nothing about which
-    ## bump the reader is answering. MV1's TLA+ model demonstrates it:
+    ## bump the reader is answering. The WAIT TLA+ model demonstrates it:
     ## `verification/tla/shm_lease_wait_overwrite_MC.cfg` is required to violate
     ## `GrantPayloadCoherent`, and does.
     ##
@@ -850,47 +858,48 @@ static int shmLeaseWwWake(void *addr, int all, int shared, int *errOut) {
     ## foundation than a stated contract: it holds only as long as nobody reuses the
     ## slot for a message, and there is nothing in the code to tell them not to.
     ##
-    ## M5 IS WHERE THIS BECOMES LOAD-BEARING. Its gate promises "no double grant",
+    ## THE ARBITER IS WHERE THIS BECOMES LOAD-BEARING. Its gate promises no double
+    ## grant,
     ## and the flat-combining arbiter is precisely a caller that grants repeatedly
     ## into per-waiter slots. It must either serialise grants per slot behind the
     ## waiter's acknowledgement, or replace this one-word payload with a structure
     ## that carries its own sequence number. This docstring is not a substitute for
     ## that decision; it is the record that the decision is owed.
     ##
-    ## **DECIDED BY MV2 (2026-08-18), AND THE EITHER/OR WAS THE WRONG SHAPE: M5
-    ## NEEDS BOTH.** The two remedies close different failure modes and neither
-    ## covers for the other, and `verification/tla/shm_lease_combine*` has a
-    ## required-to-fail configuration for each. Serialisation answers "may I grant
-    ## into this slot?", and dropping it (`shm_lease_combine_noserial_MC.cfg`)
-    ## damages the slot in TWO distinct ways that are worth keeping apart. The one
-    ## `NoDoubleGrant` witnesses is a RE-GRANT OF AN ALREADY-COLLECTED REQUEST: the
-    ## waiter reads its grant, the next round re-decides the slot and grants it
-    ## again, and one request is answered twice. The other — a second grant landing
-    ## on an UNCOLLECTED first — cannot violate `NoDoubleGrant` at all, since a
-    ## waiter that never read the first collects exactly once; it is witnessed by
-    ## `GrantCoherent`, which fails independently on the same configuration, and by
-    ## `NoDiscardOfCollected` / `GrantedEqualsTaken`. Both cases turn on the payload
-    ## being ONE WORD: no sequence number recovers a word that has been overwritten,
-    ## so a stamp makes the loss *detectable*, not survivable. The sequence number
-    ## answers a question
+    ## **DECIDED BY THE COMBINER MODEL (2026-08-18), AND THE EITHER/OR WAS THE WRONG
+    ## SHAPE: THE ARBITER NEEDS BOTH.** The two remedies close different failure
+    ## modes and neither covers for the other, and
+    ## `verification/tla/shm_lease_combine*` has a required-to-fail configuration
+    ## for each. Serialisation answers "may I grant into this slot?", and dropping
+    ## it (`shm_lease_combine_noserial_MC.cfg`) damages the slot in TWO distinct
+    ## ways that are worth keeping apart. The one `NoDoubleGrant` witnesses is a
+    ## RE-GRANT OF AN ALREADY-COLLECTED REQUEST: the waiter reads its grant, the
+    ## next round re-decides the slot and grants it again, and one request is
+    ## answered twice. The other — a second grant landing on an UNCOLLECTED first —
+    ## cannot violate `NoDoubleGrant` at all, since a waiter that never read the
+    ## first collects exactly once; it is witnessed by `GrantCoherent`, which fails
+    ## independently on the same configuration, and by `NoDiscardOfCollected` /
+    ## `GrantedEqualsTaken`. Both cases turn on the payload being ONE WORD: no
+    ## sequence number recovers a word that has been overwritten, so a stamp makes
+    ## the loss *detectable*, not survivable. The sequence number answers a question
     ## serialisation never asks — "did the previous, now-dead publisher already
     ## publish this?" — which is what a combiner stealing a dead peer's round has to
     ## decide; without it the stealer republishes and the counter bumps twice, with
     ## the slot serialised throughout (`shm_lease_combine_counter_MC.cfg`).
     ##
-    ## **The concrete change M5 needs here** is that the published value should be
-    ## the combine round's sequence rather than `value + 1`: writing the same
-    ## sequence twice does not move the waiter's word, so republication after a
+    ## **The concrete change the arbiter needs here** is that the published value
+    ## should be the combine round's sequence rather than `value + 1`: writing the
+    ## same sequence twice does not move the waiter's word, so republication after a
     ## steal is a no-op instead of a second delivery. The wait slot's `value` is
-    ## already specified as "a grant sequence"; today this procedure makes it a
-    ## bare counter, and that is the gap.
+    ## meant to be a grant sequence; today this procedure makes it a bare counter,
+    ## and that is the gap.
     ##
     ## ORDER MATTERS: the payload is stored first, then the wait word is bumped
     ## with a RELEASE store, so a waiter that acquire-loads the changed word is
     ## guaranteed to see the payload that went with it. And the wake comes AFTER
     ## the publish, never before — a waiter woken before its grant exists would
-    ## have to re-check and sleep again, which is the wake-then-retry pattern the
-    ## design spec calls a defect rather than a strategy.
+    ## have to re-check and sleep again, which is the wake-then-retry pattern, and
+    ## that pattern is a defect rather than a strategy.
     if not s.available: return wkUnavailable
     if slot < 0 or slot >= s.slotCount: return wkUnavailable
     let off = s.slotOffset(slot)
@@ -912,7 +921,8 @@ static int shmLeaseWwWake(void *addr, int all, int shared, int *errOut) {
   proc storedPointerCheck*(s: WaitSegment): bool =
     ## Position-independence audit: no 8-byte-aligned word in the live part of the
     ## segment may fall inside THIS mapping's address window, which is what a
-    ## leaked absolute pointer would look like. Heuristic, exactly as M2's is — the
+    ## leaked absolute pointer would look like. Heuristic, exactly as the lease
+    ## segment's is — the
     ## primary proof is the differing-bases gate.
     if not s.available: return false
     let lo = cast[uint](s.base)
@@ -929,13 +939,12 @@ else:
   # --- portable no-op arm ----------------------------------------------------
   #
   # Compiles everywhere, reports unavailable everywhere. WINDOWS LANDS HERE, and
-  # deliberately: `WaitOnAddress` is documented as working only within a process,
-  # so a cross-process wake needs named kernel objects. The campaign puts that
-  # explicitly out of scope for M3 and requires the gap to be RECORDED rather than
-  # silently omitted — see the capability record in `README.md`. Note the
-  # asymmetry worth keeping in mind when Windows is eventually taken up: the fast
-  # path (no wait) still costs zero syscalls there, and it is only the WAKE that
-  # needs the named object.
+  # deliberately: `WaitOnAddress` is documented as working only within a process, so
+  # a cross-process wake needs named kernel objects. That is explicitly out of scope
+  # for this module, and the gap is RECORDED rather than silently omitted — see the
+  # capability record in `README.md`. Note the asymmetry worth keeping in mind when
+  # Windows is eventually taken up: the fast path (no wait) still costs zero
+  # syscalls there, and it is only the WAKE that needs the named object.
   type
     ShmBase = ptr UncheckedArray[byte]
     WaitSegment* = object
@@ -966,8 +975,8 @@ else:
     # that does not park -- the published stats table is one -- still needs
     # the page size and, for a chosen base, the allocation granularity, and
     # both are asked of the system rather than assumed. They differ: 4 KiB
-    # pages, 64 KiB granularity (structures spec, "Shared memory and the
-    # alignment hazard").
+    # pages, 64 KiB granularity, and a fixed base must honour the granularity, not
+    # the page size.
     type SystemInfo {.pure.} = object
       processorArchitecture: uint16
       reserved: uint16

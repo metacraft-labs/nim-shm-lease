@@ -1,6 +1,6 @@
 C grant-bump-vs-waiters
 (*
- * MV1 :first_target: -- THE ONE ORDERING CLAIM THIS TIER EXISTS TO SETTLE.
+ * THE FIRST ORDERING TARGET -- THE ONE ORDERING CLAIM THIS TIER EXISTS TO SETTLE.
  *
  * STATUS: THE DEFECT DESCRIBED BELOW IS FIXED IN THE SOURCE. `wakeAll` /
  * `wakeOne` now execute `fullFence()` -- `atomicThreadFence(ATOMIC_SEQ_CST)` --

@@ -1,6 +1,6 @@
 X86 seqlock-recheck-vs-payload-x86
 (*
- * MV3 PAIR (b) ON x86-TSO, SHIPPED SHAPE. The reader's acquire fence is a
+ * SEQLOCK PAIR (b) ON x86-TSO, SHIPPED SHAPE. The reader's acquire fence is a
  * COMPILER barrier only on TSO -- it emits no instruction -- so this file is the
  * same program as `seqlock-recheck-vs-payload-x86-RELAXED-control.litmus`, and
  * both are here so the per-model table in ../README.md has a cell for the

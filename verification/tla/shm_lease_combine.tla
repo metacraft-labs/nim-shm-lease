@@ -1,8 +1,8 @@
 ------------------------- MODULE shm_lease_combine -------------------------
 (***************************************************************************)
 (* THE FLAT-COMBINING ARBITER of RunQuota's shared-memory admission path.   *)
-(* MV2 -- MODELLED BEFORE M5 IMPLEMENTS IT, which is the point of the       *)
-(* milestone: the model constrains the code rather than rationalising it.   *)
+(* THE COMBINER MODEL -- WRITTEN BEFORE THE ARBITER WAS IMPLEMENTED, which  *)
+(* is the point: the model constrains the code instead of rationalising it. *)
 (*                                                                         *)
 (* The contract being modelled is flat combining, which puts the admission *)
 (* policy in shared memory; structural crash safety; and grant-then-wake,  *)
@@ -27,8 +27,8 @@
 (* COMBINE SEQUENCE (`LhOffReserved3`), one u64, MONOTONE:                  *)
 (*     `cseq` = the highest epoch whose round is committed.                 *)
 (*   A ledger entry is EFFECTIVE iff its stamp is <= `cseq`. So `cseq` is   *)
-(*   both the durable record of "was this round applied" that the spec asks *)
-(*   the sequence number to provide, and the switch that makes a whole      *)
+(*   both the durable record of "was this round applied", which the         *)
+(*   sequence number must provide, and the switch that makes a whole        *)
 (*   round take effect at once.                                            *)
 (*                                                                         *)
 (* PER-SLOT LEDGER ENTRY `res[q]`, one u64, CAS-mutated:                    *)
@@ -42,7 +42,7 @@
 (*   mutated budget word cannot be made crash-safe by a sequence number,    *)
 (*   because the decrement and the stamp are two words.                     *)
 (*                                                                         *)
-(* WAIT SLOT `wire[q]`: [val, tag, amt, dec] -- the M3 wait word plus its    *)
+(* WAIT SLOT `wire[q]`: [val, tag, amt, dec] -- the wait word plus its      *)
 (*   payload. The PUBLISHED VALUE IS THE EPOCH, not a counter bump, which   *)
 (*   is what makes republication after a steal idempotent.                  *)
 (*                                                                         *)
@@ -77,7 +77,7 @@
 (*     process -- so in particular at EVERY step of a combine round, at both *)
 (*     halves of a publication, and while a waiter is mid-collection. A     *)
 (*     dead process never takes another step. A model that only kills       *)
-(*     between rounds proves nothing about the case this milestone exists   *)
+(*     between rounds proves nothing about the case this model exists       *)
 (*     for.                                                                *)
 (*                                                                         *)
 (*     THE TWO EXCLUSIONS, STATED SO A READER CAN JUDGE THEM. `pc = "idle"` *)
@@ -105,36 +105,39 @@
 (*  4. PUBLICATION IS TWO STEPS -- payload, then value -- so the grant-then- *)
 (*     wake window is present and a death between them is reachable.        *)
 (*                                                                         *)
-(*  5. NON-BLOCKING ADMISSION (SM-8). A process that finds the role taken   *)
-(*     neither spins nor parks; it stays pending and may retry or collect.  *)
+(*  5. NON-BLOCKING ADMISSION (claiming never blocks). A process that finds *)
+(*     the role taken neither spins nor parks; it stays pending and may     *)
+(*     retry or collect.                                                    *)
 (*                                                                         *)
 (* ======================================================================= *)
 (* WHAT IS ABSTRACTED -- read this before quoting any result                *)
 (* ======================================================================= *)
 (*                                                                         *)
-(*  - SEQUENTIALLY-CONSISTENT INTERLEAVINGS, as in MV1. TLC does not model  *)
-(*    ARMv8 or x86-TSO reordering. The release/acquire pairing on the       *)
+(*  - SEQUENTIALLY-CONSISTENT INTERLEAVINGS, as in the claim/wait models.   *)
+(*    TLC does not model ARMv8 or x86-TSO reordering. The release/acquire   *)
+(*    pairing on the                                                        *)
 (*    payload/value pair is ASSUMED to work; that it does is the litmus     *)
 (*    tier's question and `litmus/grant-payload-publish.litmus` answers it.  *)
 (*                                                                         *)
 (*  - ONE BUDGET DIMENSION, not the packed four. The packed borrow hazard   *)
-(*    is MV1's ground (`shm_lease_claim.tla`, `NoBorrow`) and re-modelling  *)
-(*    it here would multiply the state space to re-prove a property already *)
-(*    proved. What MV2 is about is WHOSE arithmetic runs and whether it     *)
+(*    is the claim model's ground (`shm_lease_claim.tla`, `NoBorrow`) and   *)
+(*    re-modelling it here would multiply the state space to re-prove a     *)
+(*    property already proved. What this model is about is WHOSE arithmetic *)
+(*    runs and whether it                                                   *)
 (*    survives a death, not how the word is packed.                        *)
 (*                                                                         *)
-(*  - THE PARK/WAKE MACHINERY IS NOT RE-MODELLED. MV1's                    *)
+(*  - THE PARK/WAKE MACHINERY IS NOT RE-MODELLED. The wait model's          *)
 (*    `shm_lease_wait.tla` exhausts the kernel compare-and-park, the        *)
 (*    pre-park window, spurious wakeups and the waker's fast path. Here a   *)
 (*    waiter observes `wire[q].val` moving and then reads the payload, as   *)
 (*    TWO steps, so the payload-overwrite window is preserved -- which is    *)
-(*    the only part of the wait protocol MV2's invariants depend on. The     *)
-(*    two models COMPOSE: MV2 says WHICH grant is published and HOW MANY    *)
-(*    TIMES, MV1 says the waiter cannot sleep through it.                   *)
+(*    the only part of the wait protocol these invariants depend on. The    *)
+(*    two models COMPOSE: this one says WHICH grant is published and HOW    *)
+(*    MANY TIMES, the wait model says the waiter cannot sleep through it.   *)
 (*                                                                         *)
 (*  - ONE REQUEST PER PROCESS per behaviour. A slot is never reused for a   *)
 (*    second request, so requeue-after-refusal is out of scope. This is a   *)
-(*    real exclusion: M6's anti-starvation gate needs a refused request to  *)
+(*    real exclusion: the anti-starvation gate needs a refused request to   *)
 (*    STAY queued and be re-decided in a later round. Nothing in this       *)
 (*    protocol precludes that -- a requeue is a fresh proposal into a slot   *)
 (*    whose entry is stamped with an older epoch, which `cRaise` already    *)
@@ -144,11 +147,12 @@
 (*    whenever the role holder is not currently runnable (dead or stalled), *)
 (*    and additionally on a RUNNING holder when `StealFromLive = TRUE`. So   *)
 (*    the model never assumes the detector is accurate; it assumes only     *)
-(*    that a detector EXISTS. Bounding the timeout is M7's job.             *)
+(*    that a detector EXISTS. Bounding the timeout is reclamation's job.    *)
 (*                                                                         *)
 (*  - RECLAMATION IS OUT OF SCOPE. A dead process's granted capacity stays  *)
-(*    taken here. That leak is SM-6 and M7, and modelling it would confuse  *)
-(*    "the combine conserved capacity" with "the owner gave it back".       *)
+(*    taken here. That leak is reclamation's to close (no leaked capacity), *)
+(*    and modelling it would confuse "the combine conserved capacity" with  *)
+(*    "the owner gave it back".                                             *)
 (*                                                                         *)
 (*  - A GUARD AND ITS WRITE ARE ONE STEP, AND EIGHT ACTIONS READ A SHARED   *)
 (*    WORD OTHER THAN THE ONE THEY WRITE. Only `CCommit` (fenced branch)    *)
@@ -288,8 +292,9 @@ RPublish(p) ==
                  cprobe>>
 
 RSee(p) ==
-  \* The wait word moved. ONE atomic load. (MV1 exhausts how the waiter got
-  \* here -- fast path, park, kernel compare, spurious wake. See ABSTRACTED.)
+  \* The wait word moved. ONE atomic load. (The wait model exhausts how the
+  \* waiter got here -- fast path, park, kernel compare, spurious wake. See
+  \* ABSTRACTED.)
   /\ alive[p] = "live"
   /\ pc[p] \in {"pending", "settled"}
   /\ wire[p].val # seenVal[p]
@@ -301,7 +306,7 @@ RSee(p) ==
 
 RRead(p) ==
   \* Read the payload AFTER observing the value. A SEPARATE step, so the
-  \* overwrite window MV1 found is present here too.
+  \* overwrite window the wait model found is present here too.
   /\ alive[p] = "live"
   /\ pc[p] \in {"reading", "reReading"}
   /\ badTag' = (badTag \/ (wire[p].tag # obsVal[p]))
@@ -414,8 +419,8 @@ TakeRole(p, stolen) ==
                  obsVal, ncol, ngrant, colAmt, badTag, faults>>
 
 TryRole(p) ==
-  \* SM-8: a process that does NOT get the role neither spins nor parks; it
-  \* simply stays pending and the engine runs other work.
+  \* CLAIMING NEVER BLOCKS: a process that does NOT get the role neither spins
+  \* nor parks; it simply stays pending and the engine runs other work.
   /\ alive[p] = "live"
   /\ pc[p] = "pending"
   /\ role.owner = NoOwner
@@ -577,7 +582,7 @@ NewVal(q) == IF IdempotentPublish THEN res[q].epoch ELSE wire[q].val + 1
 CPubPayload(p) ==
   \* Step 1 of grant-then-wake: the payload, tagged with the value that is about
   \* to be published, so "the waiter read the payload that went with the value
-  \* it saw" is a checkable equality (as in MV1's `shm_lease_wait.tla`).
+  \* it saw" is a checkable equality (as in `shm_lease_wait.tla`).
   /\ alive[p] = "live"
   /\ pc[p] = "cPub"
   /\ pubcur[p] = NoOwner
@@ -665,8 +670,8 @@ Die(p) ==
 
 Stall(p) ==
   \* Descheduled. The OS scheduler is entirely willing to do this to a large,
-  \* CPU-hungry build client holding the role -- the residual objection the
-  \* transport spec raises. Not fair; not a step of the protocol.
+  \* CPU-hungry build client holding the role -- the residual objection to a
+  \* shared-memory combiner. Not fair; not a step of the protocol.
   /\ AllowStall
   /\ alive[p] = "live"
   /\ faults > 0
@@ -742,7 +747,7 @@ NoDoubleGrant == \A p \in Procs : ngrant[p] <= 1
   (*************************************************************************)
   (* NO REQUEST IS GRANTED TWICE. Each process makes one request, so a      *)
   (* second collected grant is a grant delivered twice. This is the gate's  *)
-  (* headline property and the one MV1 handed over unresolved.              *)
+  (* headline property and the one the wait model left unresolved.          *)
   (*                                                                       *)
   (* Two separate mechanisms are needed and NEITHER SUFFICES ALONE:         *)
   (*  - `SerialisePerSlot` stops a live round re-deciding an answered slot; *)
@@ -756,9 +761,9 @@ NoDoubleGrant == \A p \in Procs : ngrant[p] <= 1
 GrantCoherent == ~badTag
   (*************************************************************************)
   (* NO WAITER RECEIVES A GRANT MEANT FOR ANOTHER REQUEST. A waiter that    *)
-  (* observes value v reads the payload published FOR v. This is MV1's      *)
-  (* `GrantPayloadCoherent` restated for the arbiter, and it is the form    *)
-  (* MV1's FINDING 1 takes once the publisher is a combiner.                *)
+  (* observes value v reads the payload published FOR v. This is the wait   *)
+  (* model's `GrantPayloadCoherent` restated for the arbiter, and it is the *)
+  (* form that model's FINDING 1 takes once the publisher is a combiner.    *)
   (*************************************************************************)
 
 NoOvercommit == Held <= Capacity

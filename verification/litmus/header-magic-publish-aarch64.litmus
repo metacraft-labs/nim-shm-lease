@@ -1,11 +1,10 @@
 AArch64 header-magic-publish-aarch64
 (*
  * PUBLISH-BEFORE-WRITE on the hardware model. Same shape as
- * `grant-payload-publish-aarch64.litmus` but on the pair every segment in this
- * campaign depends on: a geometry field written first, then `magic` with a
+ * `grant-payload-publish-aarch64.litmus` but on the pair every shared-memory
+ * segment depends on: a geometry field written first, then `magic` with a
  * RELEASE store; an attacher ACQUIRE-loads `magic` and only then reads the
- * geometry (`RunQuota-Shared-Memory-Structures.md` SS"Conventions Every Segment
- * Obeys").
+ * geometry (the publish-before-write convention every segment obeys).
  *
  * It is run separately rather than inferred from the payload pair because it is
  * the ordering three separate segment formats (lease, wait, ring) all rest on,

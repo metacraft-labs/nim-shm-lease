@@ -1,4 +1,4 @@
-## M3 unit tests for the futex-class blocking wrapper (`shm_lease/waitword`).
+## Unit tests for the futex-class blocking wrapper (`shm_lease/waitword`).
 ##
 ## An invariant is proven only by a test that FAILS when the invariant is
 ## violated, not by inspection.
@@ -9,7 +9,7 @@
 ## `mmap(MAP_SHARED)` segment, and the blocking is real blocking. The one thing
 ## deliberately NOT tested here is cross-process behaviour — that needs real
 ## processes at real differing bases and lives in
-## `tests/test_shm_lease_wait_multiprocess.nim`, which is the M3 gate.
+## `tests/test_shm_lease_wait_multiprocess.nim`, which is the wait gate.
 ##
 ## WHAT EACH SUITE PROVES:
 ##
@@ -17,13 +17,15 @@
 ##    check (the macOS 14.4 gate), and the recorded Windows gap. A capability
 ##    record nobody asserts against drifts.
 ##
-## 2. THE SYSCALL COUNTER IS CALIBRATED BEFORE IT IS TRUSTED. SM-2 says "verified
-##    by syscall counting, not by reading code", which is only worth anything if
+## 2. THE SYSCALL COUNTER IS CALIBRATED BEFORE IT IS TRUSTED. The zero-syscall
+##    fast path is verified by syscall counting, not by reading code, which is
+##    only worth anything if
 ##    the counter is known to count. So the suite first shows 1000 `getppid()`
 ##    calls move it by exactly 1000 and 10^6 userspace iterations move it by
 ##    exactly 0. Everything after that is measured against a calibrated instrument.
 ##
-## 3. SM-2, BOTH FAST PATHS. A waiter whose word already changed, and a waker with
+## 3. THE ZERO-SYSCALL FAST PATH, BOTH SIDES. A waiter whose word already changed,
+##    and a waker with
 ##    no registered waiter, must each cost ZERO kernel entries over a large batch.
 ##    The controls in the same tests force the syscall and require the counter to
 ##    move, so "delta == 0" is a measurement and not an artefact.
@@ -55,7 +57,7 @@ proc cleanup(path: string) =
 # 1 — the capability record
 # ===========================================================================
 
-suite "M3 capability record":
+suite "wait word: capability record":
   test "the selected backend, its runtime gate, and the recorded Windows gap":
     echo "  [capability] supported=", waitWordSupported,
       " available=", waitWordAvailable(),
@@ -83,14 +85,14 @@ suite "M3 capability record":
     else:
       # Windows and anything else land here. `WaitOnAddress` is documented as
       # within-process only, so the cross-process WAKE path would need named
-      # kernel objects; the campaign puts that out of scope and requires the gap to
-      # be recorded rather than silently omitted.
+      # kernel objects; that is out of scope here, and the gap is
+      # recorded rather than silently omitted.
       check not waitWordSupported
       check not waitWordAvailable()
 
     # The page size is asked, never assumed — 16 KiB on Apple Silicon, 4 KiB
-    # elsewhere. M2 hard-coded 4096 and got a silent `EINVAL` for most MAP_FIXED
-    # probe bases.
+    # elsewhere. The first segment code hard-coded 4096 and got a silent
+    # `EINVAL` for most MAP_FIXED probe bases.
     check pageSize() > 0
     check (pageSize() and (pageSize() - 1)) == 0
 
@@ -110,11 +112,11 @@ when waitWordSupported:
   # 2 — calibrate the instrument BEFORE using it
   # ===========================================================================
 
-  suite "the syscall counter is calibrated before SM-2 relies on it":
+  suite "the syscall counter is calibrated before the zero-syscall checks rely on it":
     test "a known number of syscalls moves it by exactly that number":
       if not syscallCountAvailable():
         echo "  [skip] no in-process kernel syscall counter on this platform; " &
-          "SM-2 is measured externally here — see `just test-syscalls`"
+          "the zero-syscall fast path is measured externally here — see `just test-syscalls`"
         check true
       else:
         const N = 1000
@@ -139,10 +141,10 @@ when waitWordSupported:
         check delta == 0'u64       # ...and reading the counter costs no UNIX syscall
 
   # ===========================================================================
-  # 3 — SM-2: zero syscalls on the uncontended fast path
+  # 3 — zero syscalls on the uncontended fast path
   # ===========================================================================
 
-  suite "SM-2: the uncontended fast path never enters the kernel":
+  suite "zero-syscall fast path: the uncontended fast path never enters the kernel":
     test "200000 fast-path waits and 200000 no-waiter wakes cost zero syscalls":
       let path = freshPath("fast")
       defer: cleanup(path)
@@ -187,11 +189,11 @@ when waitWordSupported:
       let wakeSyscalls = wwWakeSyscalls
 
       if syscallCountAvailable():
-        check waitDelta == 0'u64          # <-- SM-2, waiter side
-        check wakeDelta == 0'u64          # <-- SM-2, waker side
+        check waitDelta == 0'u64          # <-- zero syscalls, waiter side
+        check wakeDelta == 0'u64          # <-- zero syscalls, waker side
         check ctlDelta >= uint64(Ctl)     # <-- the control fires
       else:
-        echo "  [skip] in-process syscall counting unavailable; the SM-2 " &
+        echo "  [skip] in-process syscall counting unavailable; the zero-syscall " &
           "assertions above are not being made on this platform"
 
       # The library's own accounting must AGREE with the kernel's. Two independent
@@ -201,7 +203,7 @@ when waitWordSupported:
       check fastWakes == uint64(N)
       check wakeSyscalls == uint64(Ctl)
 
-      echo "  [SM-2] ", N, " fast-path waits -> ", waitDelta, " syscalls; ",
+      echo "  [zero-syscall fast path] ", N, " fast-path waits -> ", waitDelta, " syscalls; ",
         N, " no-waiter wakes -> ", wakeDelta, " syscalls; control ",
         Ctl, " forced wakes -> ", ctlDelta, " syscalls"
       seg.detach()
@@ -322,8 +324,9 @@ when waitWordSupported:
         # `os_sync_wait_on_address` returns EFAULT for an address whose page this
         # process has not yet touched — even though the mapping is valid and an
         # ordinary load from it succeeds. That is precisely the state a forked
-        # child is in, which is where M3 lives, so the guard in `waitOn` needs a
-        # test that FAILS without it rather than a comment.
+        # child is in, which is where cross-process waiting happens, so the
+        # guard in `waitOn` needs a test that FAILS without it rather than a
+        # comment.
         #
         # The header validation on attach touches page 0, so the probe slot is
         # deliberately placed on a LATER page, which nothing has touched yet.
@@ -371,7 +374,7 @@ when waitWordSupported:
         owner.detach()
 
   # ===========================================================================
-  # 6 — segment hygiene: the M2 playbook, applied to the new segment
+  # 6 — segment hygiene: the lease segment's playbook, applied to the new segment
   # ===========================================================================
 
   suite "wait segment hygiene":
@@ -381,8 +384,9 @@ when waitWordSupported:
       var seg = createWaitSegment(path, 16)
       check seg.available
       # Sized with `sysconf(_SC_PAGESIZE)` rather than a hard-coded 4096 — the
-      # assumption class that produced M2's MAP_FIXED stride bug and its
-      # `:deferred:` (9) segment-geometry note.
+      # assumption class that produced the multi-process gate's MAP_FIXED stride
+      # bug and its recorded segment-geometry follow-up.
+
       check seg.size mod pageSize() == 0
       check seg.size >= WaitSegHeaderSize + 16 * WaitSlotSize
       check seg.storedPointerCheck()

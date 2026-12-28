@@ -2,11 +2,12 @@
 ## a packed shared-memory budget word.
 ##
 ## Sibling to [`nim-shm-queue`](../nim-shm-queue) and
-## [`nim-shm-gset`](../nim-shm-gset), and the POC library of the RunQuota
-## Observation Store & Shared-Memory Transport campaign. This module is
-## **M2**: the fit check and the claim, which are the easy part of admission.
+## [`nim-shm-gset`](../nim-shm-gset), and the proof-of-concept library for moving
+## RunQuota's admission and observation traffic into shared memory. This module is
+## **the packed-budget claim**: the fit check and the claim, which are the easy
+## part of admission.
 ##
-## WHY THIS IS NOT THE G-SET. The design spec rules `nim-shm-gset` out for
+## WHY THIS IS NOT THE G-SET. The design rules `nim-shm-gset` out for
 ## admission on a structural ground: the G-Set's safety argument is that it has no
 ## per-element mutable value and no atomic read-modify-write, so the lost-update
 ## race class cannot occur — while admission is *inherently* read-modify-write
@@ -17,30 +18,33 @@
 ##   read the packed budget → test fit per dimension → CAS the decremented value
 ##   → retry on contention.
 ##
-## WHAT M2 DELIBERATELY DOES NOT DO. The spec's §2 is explicit that *policy* is
-## the real obstacle: a pure CAS loop admits whoever arrives first and happens to
-## fit, which STARVES large claims. This module is therefore a correct
-## no-overcommit reservation and **not** an admission policy. Anti-starvation
-## (SM-4) belongs to the flat-combining arbiter of M5/M6, observations to M4, and
-## kill-injection + reclamation to M7. Nothing here should be read as a claim that
-## first-come-if-it-fits is an acceptable admission policy; it is the substrate the
-## policy is built on.
+## WHAT THE CLAIM DELIBERATELY DOES NOT DO. *Policy*, not the claim, is the real
+## obstacle to shared-memory admission: a pure CAS loop admits whoever arrives first
+## and happens to fit, which STARVES large claims. This module is therefore a
+## correct no-overcommit reservation and **not** an admission policy.
+## Anti-starvation (bounded wait for large claims) belongs to the flat-combining
+## arbiter and its anti-starvation policy, observations to the observation ring, and
+## kill-injection + reclamation to `shm_lease/reclaim`. Nothing here should be read
+## as a claim that first-come-if-it-fits is an acceptable admission policy; it is
+## the substrate the policy is built on.
 ##
-## **M4 has since landed too**: `shm_lease/obsring` is the OBSERVATION RING — a
-## bounded MPSC channel carrying execution observations to the daemon, riding
-## `nim-shm-queue`'s Layer 1 in a THIRD, independent segment. Its producer never
-## blocks and never fails an execution, its drops are counted and surfaced, and its
-## consumer parks on M3's wait word rather than polling. Again a separate segment
-## and a separate format version, for the same reason: a ring-format change must not
-## be able to destabilise admission.
+## **The observation ring has since landed too**: `shm_lease/obsring` is the
+## OBSERVATION RING — a bounded MPSC channel carrying execution observations to the
+## daemon, riding `nim-shm-queue`'s Layer 1 in a THIRD, independent segment. Its
+## producer never blocks and never fails an execution, its drops are counted and
+## surfaced, and its consumer parks on the cross-process wait word rather than
+## polling. Again a separate segment and a separate format version, for the same
+## reason: a ring-format change must not be able to destabilise admission.
 ##
-## **M3 has since landed alongside it**: `shm_lease/waitword` is the futex-class
-## cross-process blocking wrapper (SM-1, SM-2), re-exported from this module. It is
-## a SEPARATE segment with its own format, deliberately — the budget segment's
-## layout and format version are untouched by M3, and the header words
-## `LhOffReserved1..5` remain reserved for M5's combiner role/sequence and M7's
-## reclamation epoch. Claiming is still non-blocking (SM-8); the wait primitive is
-## what M5 will use to park a client that has nothing else to run.
+## **Cross-process waiting has landed alongside it**: `shm_lease/waitword` is the
+## futex-class cross-process blocking wrapper (a blocked waiter burns no CPU, and
+## the uncontended fast path makes no system call), re-exported from this module.
+## It is a SEPARATE segment with its own format, deliberately — the budget
+## segment's layout and format version are untouched by it, and the header words
+## `LhOffReserved1..5` were reserved for the arbiter's combiner role/sequence and
+## the reclamation epoch. Claiming is still non-blocking (claiming never parks the
+## caller); the wait primitive is what the arbiter uses to park a client that has
+## nothing else to run.
 ##
 ## WHAT IT DOES GUARANTEE, and how each is proven:
 ##
@@ -61,14 +65,15 @@
 ##   * **Total released == total claimed.** Releasing every outstanding
 ##     reservation restores `remaining == capacity` bit-for-bit, and a further
 ##     release is REFUSED rather than corrupting the word.
-##   * **Position independence (SM-7).** Only offsets, counts, and packed VALUES
+##   * **Position independence.** Only offsets, counts, and packed VALUES
 ##     live in the segment; no absolute pointer ever does. Proven by mapping the
 ##     segment at deliberately different virtual bases (`MAP_FIXED` over a
 ##     pre-reserved region) in every participating process and asserting every
 ##     operation stays correct across those differing bases.
 ##
-## ENGINEERING PLAYBOOK (inherited from `nim-shm-gset`, and required by the design
-## spec's §"The engineering playbook does transfer"):
+## ENGINEERING PLAYBOOK (inherited from `nim-shm-gset`). Every segment here must
+## follow it, because these practices transfer unchanged from the G-Set to
+## admission:
 ##
 ##   * file-backed `mmap(MAP_SHARED)`, so the segment survives producer death and
 ##     `exec`;
@@ -83,8 +88,8 @@
 ##     Linux and macOS.
 ##
 ## MULTI-WORD BUDGETS AND THE FIXED CLAIM ORDER. Per-pool and per-machine budgets
-## occupy their own words (§1: "Per-pool and per-machine budgets occupy their own
-## words, claimed in a fixed order to avoid cycles"). The order here is
+## occupy their own words, and those words are claimed in a fixed order so that no
+## cycle of waiting claimants can form. The order here is
 ## **ascending budget-record index**, with index 0 (`MachineBudgetIndex`) reserved
 ## for the per-machine budget and index `1 + poolIndex` for pool `poolIndex`:
 ##
@@ -162,33 +167,36 @@ const
   LhOffDimCount* = 72              ## u64 packed dimensions, for cross-check
   LhOffProbe* = 80                 ## u64 reserved; written ONLY by the
                                    ## stored-pointer negative test
-  LhOffReserved1* = 88             ## u64 **M7**: the RECLAMATION EPOCH — a
-                                   ## monotone count of slots reclaimed from dead
-                                   ## owners (`shm_lease/reclaim`). M2 reserved
-                                   ## this word with exactly that note and M7
-                                   ## takes it, so no offset moved, no field
-                                   ## changed size, and the format version does
-                                   ## not move: a segment on which nothing was
-                                   ## ever reclaimed is byte-for-byte the segment
-                                   ## M2 created.
-  LhOffRole* = 96                  ## u64 **M5**: the COMBINER ROLE WORD,
+  LhOffReserved1* = 88             ## u64: the RECLAMATION EPOCH — a monotone
+                                   ## count of slots reclaimed from dead owners
+                                   ## (`shm_lease/reclaim`). The first layout
+                                   ## reserved this word with exactly that note
+                                   ## and reclamation takes it, so no offset
+                                   ## moved, no field changed size, and the
+                                   ## format version does not move: a segment on
+                                   ## which nothing was ever reclaimed is
+                                   ## byte-for-byte the segment the first layout
+                                   ## created.
+  LhOffRole* = 96                  ## u64 **arbiter**: the COMBINER ROLE WORD,
                                    ## `[epoch][ownerSlot][committed]`. The commit
                                    ## flag lives INSIDE this word, so the
                                    ## acquisition CAS and the commit CAS are the
-                                   ## same CAS on the same word — MV2's Finding 4,
+                                   ## same CAS on the same word — Finding 4 of the
+                                   ## combiner model (verification/README.md),
                                    ## which is a LAYOUT constraint and could not
                                    ## have been retrofitted without a format bump.
-  LhOffCombineSeq* = 104           ## u64 **M5**: the COMBINE SEQUENCE — the
+  LhOffCombineSeq* = 104           ## u64 **arbiter**: the COMBINE SEQUENCE — the
                                    ## highest COMMITTED epoch, monotone. A ledger
                                    ## entry is effective iff its stamp is <= this.
-  LhOffRequestsOff* = 112          ## u64 **M5**: byte OFFSET of the request-slot
-                                   ## array (0 when the segment has none)
-  LhOffRequestCount* = 120         ## u64 **M5**: number of request slots
+  LhOffRequestsOff* = 112          ## u64 **arbiter**: byte OFFSET of the
+                                   ## request-slot array (0 when the segment has
+                                   ## none)
+  LhOffRequestCount* = 120         ## u64 **arbiter**: number of request slots
                                    ##
-                                   ## These four were `LhOffReserved2..5` up to
-                                   ## M5 and are the same offsets under new names;
-                                   ## MV2's model and the structures spec still
-                                   ## refer to the first two by the old names, and
+                                   ## These four were `LhOffReserved2..5` until the
+                                   ## arbiter was added and are the same offsets
+                                   ## under new names; the combiner model still
+                                   ## refers to the first two by the old names, and
                                    ## `shm_lease/arbiter`'s docstring carries the
                                    ## mapping. Nothing outside this file used the
                                    ## old identifiers, so no alias is kept — one
@@ -199,8 +207,8 @@ const
 #
 # `remaining` is the single CAS target; `capacity` is immutable after
 # initialisation. The counters are OBSERVABILITY, not part of the safety argument:
-# they are bumped after the CAS, so a process killed in between leaves them
-# slightly behind (that window is M7's to close). The authoritative conservation
+# they are bumped after the CAS, so a process killed in between leaves them slightly
+# behind (that window is reclamation's to close). The authoritative conservation
 # facts are `remaining` itself and `capacity`, which move atomically together with
 # every claim and release.
 const
@@ -218,23 +226,23 @@ const
 
 func leaseSegmentSize*(budgetCount: int; requestSlots: int = 0): int {.inline.} =
   ## Page-rounded byte size of a segment with `budgetCount` budget records and
-  ## `requestSlots` M5 request slots.
+  ## `requestSlots` arbiter request slots.
   ##
   ## The request array is appended AFTER the budget records, and `requestSlots = 0`
-  ## reproduces M2's size exactly — so a segment created without an arbiter has
-  ## M2's layout, and adding the request slots did not move the format version.
-  ## Such a segment reports `LhOffRequestCount == 0` and its arbiter view is simply
-  ## unavailable, which is a graceful degrade rather than a mismatch. (The version
-  ## did move later, to 2, when the arbiter epoch was widened; a segment written
-  ## by a version-1 process is refused at attach.)
+  ## reproduces the original, arbiter-less size exactly — so a segment created
+  ## without an arbiter has the original layout, and adding the request slots did
+  ## not move the format version. Such a segment reports `LhOffRequestCount == 0`
+  ## and its arbiter view is simply unavailable, which is a graceful degrade rather
+  ## than a mismatch. (The version did move later, to 2, when the arbiter epoch was
+  ## widened; a segment written by a version-1 process is refused at attach.)
   align4k(LeaseHeaderSize + budgetCount * BudgetRecordSize +
     requestSlots * RequestSlotSize)
 
 type
   ClaimStatus* = enum
     ## Outcome of a claim. Non-blocking by construction: a claim either takes the
-    ## capacity now or reports that it did not — it NEVER parks the caller (SM-8;
-    ## the queue-and-grant path is M5).
+    ## capacity now or reports that it did not — it NEVER parks the caller (claiming
+    ## never blocks; the queue-and-grant path is the arbiter's).
     csGranted       ## the whole vector was taken on every named budget word
     csRefused       ## it did not fit; nothing was taken (any partial claim was
                     ## rolled back)
@@ -248,7 +256,7 @@ type
     ## A granted reservation. PROCESS-LOCAL by design: it holds the vector and the
     ## budget-word indices needed to give the capacity back, and no address. It is
     ## not stored in shared memory (a per-reservation shared record with an owner
-    ## anchor is M7's reclamation work, and `shm_lease/anchor` already provides the
+    ## anchor is the reclamation work, and `shm_lease/anchor` already provides the
     ## predicate it will need).
     granted*: bool
     vec*: ResourceVec
@@ -278,7 +286,7 @@ when shmLeaseSupported:
       budgetCount*: int
       budgetsOff: int
       boot: uint64
-      requestSlots*: int       ## M5: request slots in this segment (0 = none)
+      requestSlots*: int       ## arbiter request slots in this segment (0 = none)
       requestsOff: int
 
   # --- offset-addressed atomics (C11/GCC builtins) --------------------------
@@ -317,8 +325,9 @@ when shmLeaseSupported:
     ## `MAP_FIXED` REPLACES whatever already occupies the range, so a caller MUST
     ## have reserved it first (typically `mmap(nil, size, PROT_NONE,
     ## MAP_PRIVATE|MAP_ANONYMOUS)`). This is a first-class API rather than a
-    ## test-only backdoor because SM-7 — "the segment is correct when mapped at a
-    ## different virtual base in every process" — is only PROVABLE if a test can
+    ## test-only backdoor because position independence — the segment is correct
+    ## when mapped at a different virtual base in every process — is only
+    ## PROVABLE if a test can
     ## choose the bases; letting the kernel pick would leave two forked processes
     ## very likely at the SAME address, which proves nothing.
     if wantBase != nil:
@@ -345,7 +354,7 @@ when shmLeaseSupported:
     if off != uint64(LeaseHeaderSize): return false
     if int(off) + int(n) * BudgetRecordSize > size: return false
     if loadU64Relaxed(base, LhOffSegmentSize) != uint64(size): return false
-    # M5's request array, when the segment has one. Validated with the same
+    # The arbiter's request array, when the segment has one. Validated with the same
     # suspicion as the budget array: a corrupt count or offset must make the
     # attach FAIL rather than produce a view that indexes outside the mapping.
     let rq = loadU64Relaxed(base, LhOffRequestCount)
@@ -365,9 +374,10 @@ when shmLeaseSupported:
     ## `capacities[i]`. `capacities[0]` is the per-machine budget
     ## (`MachineBudgetIndex`); `capacities[1 + p]` is pool `p`'s budget.
     ##
-    ## `requestSlots > 0` additionally allocates M5's request-slot array, which is
-    ## what makes the flat-combining arbiter available on this segment. The default
-    ## is 0, so every existing caller creates the byte-identical M2 segment.
+    ## `requestSlots > 0` additionally allocates the arbiter's request-slot array,
+    ## which is what makes the flat-combining arbiter available on this segment. The
+    ## default is 0, so every existing caller creates the byte-identical
+    ## arbiter-less segment.
     ##
     ## PUBLISH-BEFORE-WRITE. The segment is built under a unique temp name, every
     ## field is written, the magic is release-stored LAST, and only then is the file
@@ -412,11 +422,11 @@ when shmLeaseSupported:
     storeU64Relaxed(base, LhOffMemUnitBytes, uint64(MemUnitBytes))
     storeU64Relaxed(base, LhOffDimCount, uint64(LeaseDimCount))
     storeU64Relaxed(base, LhOffProbe, 0)
-    # M7: the reclamation epoch starts at zero. Written explicitly rather than
+    # Reclamation: the epoch starts at zero. Written explicitly rather than
     # relied on from `ftruncate`'s zero fill, so the header's initial state is
     # stated in one place.
     storeU64Relaxed(base, LhOffReserved1, 0)
-    # M5: the arbiter's two words start from a QUIESCENT state — role unowned at
+    # The arbiter's two words start from a QUIESCENT state — role unowned at
     # epoch 0, committed (so the first acquisition has nothing to repair), and the
     # combine sequence at 0.
     storeU64Relaxed(base, LhOffRole, roleWord(RoleNoOwner, 0, true))
@@ -486,8 +496,9 @@ when shmLeaseSupported:
     ## built with a different coarsening and its numbers mean something else.
     ##
     ## `wantBase`, when non-nil, forces the mapping to that address with
-    ## `MAP_FIXED`; the caller must have reserved the range. This is how the SM-7
-    ## test puts each process's mapping at a DIFFERENT virtual base.
+    ## `MAP_FIXED`; the caller must have reserved the range. This is how the
+    ## position-independence test puts each process's mapping at a DIFFERENT virtual
+    ## base.
     result.available = false
     result.isOwner = false
     result.fd = -1
@@ -529,10 +540,10 @@ when shmLeaseSupported:
 
   # --- raw single-word primitives -------------------------------------------
   #
-  # Exported because M5's flat-combining arbiter needs to drive budget words
-  # directly with a global view, and because the M2 gate's NEGATIVE control (a
-  # deliberately fit-check-free claim) must be expressible in a test without
-  # weakening the shipping API.
+  # Exported because the flat-combining arbiter needs to drive budget words
+  # directly with a global view, and because the packed-budget gate's NEGATIVE
+  # control (a deliberately fit-check-free claim) must be expressible in a test
+  # without weakening the shipping API.
 
   proc packedRemaining*(l: ShmLease; idx: int): uint64 {.inline.} =
     ## Acquire-load of budget word `idx`'s packed remaining capacity.
@@ -757,8 +768,8 @@ when shmLeaseSupported:
 
   proc releaseVec*(l: var ShmLease; v: ResourceVec; poolIndex: int = -1): bool =
     ## Release a vector on behalf of an owner that is not this process — the shape
-    ## reclamation (M7) will need, and what the M2 gate uses when the parent gives
-    ## back the reservations its children deliberately still held at exit.
+    ## reclamation needs, and what the packed-budget gate uses when the parent
+    ## gives back the reservations its children deliberately still held at exit.
     if poolIndex < 0:
       var one = [MachineBudgetIndex]
       l.releaseWords(v, one)
@@ -766,29 +777,30 @@ when shmLeaseSupported:
       var two = [MachineBudgetIndex, poolBudgetIndex(poolIndex)]
       l.releaseWords(v, two)
 
-  # --- M5: binding the flat-combining arbiter to this segment ----------------
+  # --- binding the flat-combining arbiter to this segment -------------------
 
   proc arbiterView*(l: ShmLease; budgetIndex: int = MachineBudgetIndex):
       ArbiterView =
     ## Bind `shm_lease/arbiter` to this segment's role word, combine sequence,
     ## request array and ONE budget word. Returns an unavailable view when the
-    ## segment was created without request slots — an M2-era segment degrades, it
-    ## does not fail.
+    ## segment was created without request slots — a segment written before the
+    ## arbiter existed degrades, it does not fail.
     ##
-    ## **ONE BUDGET WORD, AND THE BOUNDARY IS DELIBERATE.** MV2 models a single
-    ## budget dimension because "what MV2 is about is whose arithmetic runs and
-    ## whether it survives a death, not how the word is packed"; the packed
-    ## multi-dimensional fit test is M2's ground and the arbiter reuses it
-    ## unchanged (`vecFits` is per dimension). Arbitrating several budget words at
-    ## once — the machine word AND a pool word, in the fixed ascending order M2
-    ## enforces — is NOT implemented and is not modelled anywhere.
+    ## **ONE BUDGET WORD, AND THE BOUNDARY IS DELIBERATE.** The combiner model
+    ## covers a single budget dimension because what it checks is whose arithmetic
+    ## runs and whether it survives a death, not how the word is packed; the packed
+    ## multi-dimensional fit test belongs to the packed-budget claim and the arbiter
+    ## reuses it unchanged (`vecFits` is per dimension). Arbitrating several budget
+    ## words at once — the machine word AND a pool word, in the fixed ascending
+    ## order `claimWords` enforces — is NOT implemented and is not modelled
+    ## anywhere.
     ##
     ## **DO NOT MIX `claimWords` AND THE ARBITER ON THE SAME BUDGET WORD.** The
     ## arbiter treats `remaining` as a CACHE that it recomputes from the ledger
-    ## (constraint 2 of MV2's four), while `claimWords` treats it as an
-    ## accumulator it CASes down. Both are correct alone; together the recompute
-    ## would erase a concurrent claim. The authority for an arbitrated word is the
-    ## ledger, and `heldSum` is how to read it.
+    ## (constraint 2 of the four the combiner model derived), while `claimWords`
+    ## treats it as an accumulator it CASes down. Both are correct alone; together
+    ## the recompute would erase a concurrent claim. The authority for an arbitrated
+    ## word is the ledger, and `heldSum` is how to read it.
     result = ArbiterView(available: false)
     if not l.available or l.requestSlots <= 0: return
     if budgetIndex < 0 or budgetIndex >= l.budgetCount: return
@@ -802,7 +814,7 @@ when shmLeaseSupported:
     result.capacity = unpackVec(loadU64Relaxed(l.base,
       l.budgetOff(budgetIndex) + BrOffCapacity))
     result.boot = l.boot
-    # The reaper lock's file (M7, `shm_lease/reclaim`): the path, plus the
+    # The reaper lock's file (reclamation, `shm_lease/reclaim`): the path, plus the
     # identity of the file actually MAPPED, read from the descriptor it was
     # mapped through rather than from the path, which may since name another
     # file. If that read fails the path is left empty, and a reaper bound to
@@ -837,7 +849,7 @@ when shmLeaseSupported:
   proc ownerVerdict*(l: ShmLease): AnchorVerdict =
     ## Judge the segment's owner from its recorded anchor. `avPidReused` is the
     ## verdict that only start time can produce, and it is the reason the field
-    ## exists in M2 rather than M7.
+    ## exists from the first layout rather than being added with reclamation.
     if not l.available: return avNoOwner
     anchorVerdict(l.creatorBootId(), l.ownerPid(), l.ownerStartTime())
 
@@ -846,15 +858,15 @@ when shmLeaseSupported:
   # --- position independence -------------------------------------------------
 
   proc mappedBase*(l: ShmLease): pointer {.inline.} =
-    ## This process's mapping base. Used by the SM-7 test to prove the
-    ## participating processes really are at DIFFERENT virtual addresses; the value
-    ## is never written into the segment.
+    ## This process's mapping base. Used by the position-independence test to
+    ## prove the participating processes really are at DIFFERENT virtual
+    ## addresses; the value is never written into the segment.
     cast[pointer](l.base)
 
   proc segmentSize*(l: ShmLease): int {.inline.} = l.size
 
   proc storedPointerCheck*(l: ShmLease): bool =
-    ## Position-independence audit (SM-7), complementary to the MAP_FIXED test.
+    ## Position-independence audit, complementary to the MAP_FIXED test.
     ##
     ## Asserts that (a) every field the header declares to be an OFFSET is a small
     ## in-segment offset, and (b) no 8-byte-aligned word anywhere in the live part
@@ -871,10 +883,10 @@ when shmLeaseSupported:
     if int(loadU64Relaxed(l.base, LhOffSegmentSize)) != size: return false
     let lo = cast[uint](l.base)
     let hi = lo + uint(size)
-    # The live part now includes M5's request slots when the segment has them: a
-    # leaked absolute pointer in a ledger entry or a want vector would be exactly
-    # as fatal at a different base as one in a budget word, so it is audited the
-    # same way rather than left outside the window the checker looks at.
+    # The live part now includes the arbiter's request slots when the segment has
+    # them: a leaked absolute pointer in a ledger entry or a want vector would be
+    # exactly as fatal at a different base as one in a budget word, so it is audited
+    # the same way rather than left outside the window the checker looks at.
     let liveEnd = l.budgetsOff + l.budgetCount * BudgetRecordSize +
       l.requestSlots * RequestSlotSize
     var off = 0
@@ -887,7 +899,7 @@ when shmLeaseSupported:
   proc assertNoStoredPointers*(l: ShmLease) =
     doAssert l.storedPointerCheck(),
       "shm_lease: a word in the segment falls inside this mapping's address " &
-      "window — absolute-pointer leak (position independence, SM-7)"
+      "window — absolute-pointer leak (position independence)"
 
   proc writeProbeWord*(l: ShmLease; v: uint64) =
     ## TEST SUPPORT: write the reserved probe word. Its only purpose is to let
@@ -901,9 +913,9 @@ else:
   #
   # Compiles everywhere; every operation reports unavailable, exactly like
   # `nim-shm-gset`'s and `nim-shm-queue`'s portable arms, so a caller degrades
-  # rather than failing to build. Windows lands here: per the design spec the
-  # Windows transport is deferred (`WaitOnAddress` is documented as
-  # within-process only, so the wake path of M3 needs named kernel objects), and
+  # rather than failing to build. Windows lands here: by design the Windows
+  # transport is deferred (`WaitOnAddress` is documented as within-process only,
+  # so the cross-process wake path needs named kernel objects), and
   # that gap is recorded in the README's capability record rather than silently
   # omitted.
   type

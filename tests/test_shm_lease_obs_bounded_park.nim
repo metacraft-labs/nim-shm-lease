@@ -4,8 +4,8 @@
 ## empty-to-non-empty transition: the one that claims the consumer's idle token
 ## with a CAS from 1 to 0. A producer that claims the token and dies before it
 ## bumps the wait word leaves the token at 0, so every later producer reads 0
-## and does not signal either. The transport spec's rule (RunQuota shared-memory
-## structures, "The signalling rule") is a mandatory bounded park: the consumer
+## and does not signal either. The ring's signalling rule therefore requires the
+## park to be bounded, always: the consumer
 ## parks with a bound and, woken or timed out, re-tests whether records are
 ## pending, so a dead signaller delays records by at most one bound. Today
 ## `awaitRecord`'s default `timeoutNs = 0` parks without a deadline, and the
@@ -23,7 +23,7 @@
 ## STATUS: the dead-signaller case is a strict EXPECTED FAILURE
 ## (`expected_failure.nim`): ordinary `check`s are the fixture, `checkFixed` is
 ## the property. It passes once `awaitRecord`'s default park is bounded (1 s by
-## the spec) and its expiry returns the pending record, which turns the case red
+## the rule) and its expiry returns the pending record, which turns the case red
 ## with UNEXPECTED PASS. The control (the same run with the token left for
 ## `publish` to claim) recovers today through the ordinary signal.
 
@@ -33,7 +33,8 @@ import expected_failure
 
 const Cap = 64
 const RecLen = 64
-## Generous against the spec's 1 s bound: the case is about "returns at all",
+## Generous against the rule's 1 s bound: the case is about "returns at all",
+
 ## not about the bound's precision.
 const WaitBudget = initDuration(seconds = 4)
 

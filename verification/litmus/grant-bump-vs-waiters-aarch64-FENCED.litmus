@@ -1,9 +1,10 @@
 AArch64 grant-bump-vs-waiters-aarch64-FENCED
 (*
- * THE SHIPPED PAIR ON THE ARCHITECTURE THIS REPO IS DEVELOPED ON, after the MV1
- * :first_target: fix. `grant-bump-vs-waiters-aarch64.litmus` shows the UNFENCED
+ * THE SHIPPED PAIR ON THE ARCHITECTURE THIS REPO IS DEVELOPED ON, after the fix
+ * to the first ordering claim this tier settled (the grant bump vs `waiters`).
+ * `grant-bump-vs-waiters-aarch64.litmus` shows the UNFENCED
  * form was already Forbidden here — ARMv8's RCsc `STLR`/`LDAR` pair excluded it —
- * which is exactly why the defect never showed up in seven milestones of testing
+ * which is exactly why the defect never showed up in any of the earlier testing
  * on this host.
  *
  * This test exists so that fact does not become an argument for removing the

@@ -19,10 +19,10 @@
 ## per-dimension ceiling above is orders of magnitude beyond any real build host
 ## (the largest machines today are ~256 cores / ~2 TiB RAM, and RunQuota's process
 ## and IO-weight budgets are policy numbers in the tens to hundreds). Coarsening
-## memory to the spec's suggested 64 MiB unit is what buys the memory dimension its
+## memory to a 64 MiB unit is what buys the memory dimension its
 ## headroom in only 16 bits. So there is no need for a 128-bit CAS
-## (`cmpxchg16b` / `CASP`); the spec permits one but conditions it on the packing
-## being "genuinely too tight", and it is not. A future 5th dimension, or a memory
+## (`cmpxchg16b` / `CASP`); one would be justified only if the packing were
+## genuinely too tight, and it is not. A future 5th dimension, or a memory
 ## ceiling above 4 TiB, is the trigger to revisit — at which point the choice is
 ## either a 256 MiB unit (16 TiB in the same 16 bits) or the 128-bit CAS.
 ##
@@ -45,8 +45,8 @@ const
   DimMax* = 0xFFFF'u32
     ## Largest value a single dimension can hold.
   MemUnitBytes* = 64 * 1024 * 1024
-    ## Memory coarsening unit (64 MiB), per the spec's "64 MiB or 256 MiB
-    ## granularity is ample for admission". Stored in the segment header so an
+    ## Memory coarsening unit (64 MiB): a 64 MiB or 256 MiB granularity is
+    ## ample for admission decisions. Stored in the segment header so an
     ## attacher never has to agree with the creator out of band.
 
 type

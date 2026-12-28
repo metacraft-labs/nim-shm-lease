@@ -1,44 +1,45 @@
-## **M8 — THE PREEMPTION STUDY.** How long a client holds the arbiter role, and
+## **THE PREEMPTION STUDY.** How long a client holds the arbiter role, and
 ## what admission costs, under deliberate CPU oversubscription.
 ##
 ## ===========================================================================
 ## WHAT THIS IS, AND — MORE IMPORTANTLY — WHAT IT IS NOT
 ## ===========================================================================
 ##
-## Milestone M8 asks for THREE configurations
-## — the current socket daemon, shm flat-combining, and a hybrid — and a
+## A complete preemption study compares THREE configurations
+## — the current socket daemon, shm flat-combining, and a hybrid — and makes a
 ## RECOMMENDATION over them. **THIS PROBE MEASURES EXACTLY ONE OF THE THREE**, the
 ## shm flat-combining arm, because the other two do not exist in this repo: the
-## socket-daemon arm needs RunQuota's real daemon and the M1 baseline, both
-## DEFERRED to the integration boundary by the campaign's own sequencing, and the
-## hybrid was never built. Nothing printed here is the M8 verdict, and a reader who
-## treats it as one is reading a third of a comparison as the whole of it.
+## socket-daemon arm needs RunQuota's real daemon and a socket-daemon baseline,
+## both DEFERRED to the point where this library is integrated, and the hybrid
+## was never built. Nothing printed here is the study's verdict, and a reader
+## who treats it as one is reading a third of a comparison as the whole of it.
 ##
-## What it DOES settle is the specific risk the design flagged and never measured
-## — `RunQuota-Shared-Memory-Transport.md` §"The residual objection: combiner
-## preemption":
-##
-##   *"A build is definitionally CPU-oversubscribed, and a build client holding the
-##   combiner role is a large, CPU-hungry process that the OS scheduler is entirely
-##   willing to deschedule. ... If measurement shows preemption still dominates,
-##   the correct fallback is a hybrid."*
+## What it DOES settle is the specific risk that was raised and never measured
+## — combiner preemption. A build is CPU-oversubscribed by definition, and a build
+## client holding the combiner role is a large, CPU-hungry process that the OS
+## scheduler will readily deschedule while it holds the role. The design's answer
+## is conditional: if measurement shows that preemption still dominates admission
+## latency, the fallback is a hybrid (a socket daemon for admission, shared memory
+## for the rest).
 ##
 ## So this probe's output decides whether the hybrid is even a live question. That
-## is a smaller claim than M8's and a better-supported one.
+## is a smaller claim than the full study's and a better-supported one.
 ##
 ## ===========================================================================
 ## THE INSTRUMENT IS CALIBRATED BEFORE IT IS TRUSTED
 ## ===========================================================================
 ##
-## This campaign has been bitten by uncalibrated measurement more than once (M2's
-## unbounded invariant sampler, whose rate tracked machine load; M4's gate B, which
-## conflated CPU and wall time). So `calibrate()` runs FIRST, every run, and prints
+## This library's measurements have been bitten by uncalibrated instruments more
+## than once (the packed-budget gate's unbounded invariant sampler, whose rate
+## tracked machine load; the observation ring's gate B, which conflated CPU and
+## wall time). So `calibrate()` runs FIRST, every run, and prints
 ## its results whether or not anybody reads them:
 ##
 ##   1. **The syscall counter, against a known answer.** 1000 `getppid()` MUST move
-##      it by exactly 1000 and 10^6 userspace iterations by exactly 0 — M4's
-##      calibration, re-established here rather than cited, because a counter
-##      nobody has shown to count proves nothing about the clocks below.
+##      it by exactly 1000 and 10^6 userspace iterations by exactly 0 — the
+##      observation ring's calibration, re-established here rather than cited,
+##      because a counter nobody has shown to count proves nothing about the
+##      clocks below.
 ##   2. **`CLOCK_MONOTONIC`'s cost, syscall count and RESOLUTION.** Two of these
 ##      per combine round is the whole of the primary instrument, so its cost is
 ##      subtracted-from-nothing and simply reported, and its resolution is the
@@ -52,18 +53,19 @@
 ##      window would be measuring the instrument at the p50, so the wall-only build
 ##      is the primary distribution and the CPU build exists to attribute the TAIL,
 ##      where 220 ns of instrument against a multi-millisecond window is noise.
-##   4. **CPU time and wall time are kept apart** — the lesson M4's gate B was
-##      failed for. Held-role duration is WALL time on purpose (a descheduled
-##      holder still holds the role); off-CPU time is wall MINUS thread CPU over
-##      the same window; the load model is verified by a CPU-time ratio, never by
-##      a wall-clock one.
-##   5. **Many short measurements, not few long ones** — M4's other finding. Every
-##      figure here is per-round or per-request, and the fixed-work load unit the
-##      ambient probe uses is ~10 ms rather than seconds, so a single measurement
-##      cannot straddle a DVFS transition or a P-to-E-core migration. That
-##      migration is real and large on this class of host: the same 200M-iteration
-##      loop measured 59.9 ms of CPU on a performance core and 113.4 ms on an
-##      efficiency core, a 1.9x swing in CPU time for identical work.
+##   4. **CPU time and wall time are kept apart** — the lesson the observation
+##      ring's gate B was failed for. Held-role duration is WALL time on purpose
+##      (a descheduled holder still holds the role); off-CPU time is wall MINUS
+##      thread CPU over the same window; the load model is verified by a CPU-time
+##      ratio, never by a wall-clock one.
+##   5. **Many short measurements, not few long ones** — the observation ring
+##      gate's other finding. Every figure here is per-round or per-request, and
+##      the fixed-work load unit the ambient probe uses is ~10 ms rather than
+##      seconds, so a single measurement cannot straddle a DVFS transition or a
+##      P-to-E-core migration. That migration is real and large on this class of
+##      host: the same 200M-iteration loop measured 59.9 ms of CPU on a
+##      performance core and 113.4 ms on an efficiency core, a 1.9x swing in CPU
+##      time for identical work.
 ##
 ## ===========================================================================
 ## THE LOAD MODEL, STATED SO IT CAN BE DISAGREED WITH
@@ -104,8 +106,8 @@
 ##   SHM_LEASE_PREEMPT_STEAL_MS   override `stealAfterNs`       (default: library)
 ##
 ## READ THE VARIANCE, NEVER A SINGLE FIGURE. Every rep is printed, and each load
-## point ends with the MIN..MAX across its reps. Several records in this campaign
-## had to be corrected for false precision; quote the range.
+## point ends with the MIN..MAX across its reps. Several earlier measurement
+## records had to be corrected for false precision; quote the range.
 
 import std/[bitops, monotimes, os, posix, strutils]
 import shm_lease
@@ -134,7 +136,8 @@ else:
       ## waiter never parks indefinitely. NOTE WHERE THIS SHOWS UP IN THE OUTPUT:
       ## it is the admission p99.9, which sits at ~2.5 ms in every configuration
       ## because it is this retry cadence and NOT the arbiter. An engine obeying
-      ## SM-8 polls admission and would not have it at all.
+      ## the non-blocking claim (claiming never parks the caller) polls admission
+      ## and would not have it at all.
     RequestDeadlineNs = 10_000_000_000'i64
     HoldSpins = 40
       ## How long a granted client holds capacity before releasing it.
@@ -277,7 +280,8 @@ else:
       " max=" & fmtNs(s.pMax)
 
   # -------------------------------------------------------------------------
-  # SMALL POSIX HELPERS (the shapes M2/M3/M5 already paid for)
+  # SMALL POSIX HELPERS (the shapes the claim, wait and arbiter tests already
+  # paid for)
   # -------------------------------------------------------------------------
 
   proc writeFull(fd: cint; p: pointer; n: int): bool =
@@ -669,9 +673,9 @@ else:
     discard close(goFds[0])
     discard close(stopFds[0])
 
-    # START GATE: nobody begins before everybody has attached, so the contention
-    # is structural rather than a function of fork latency (M2's lesson, reused
-    # rather than re-derived).
+    # START GATE: nobody begins before everybody has attached, so the contention is
+    # structural rather than a function of fork latency (the packed-budget gate's
+    # lesson, reused rather than re-derived).
     for i in 0 ..< clients:
       var b: byte
       doAssert readFull(readyFds[0], addr b, 1),
@@ -775,8 +779,8 @@ else:
     if loads.len == 0: loads = @[0, 2, 4, 8]
 
     let ncpu = int(sysconf(SC_NPROCESSORS_ONLN))
-    echo "=== nim-shm-lease M8 preemption study — the SHM ARM ONLY ==="
-    echo "  NOT the M8 verdict: the socket-daemon arm (needs M1) and the hybrid",
+    echo "=== nim-shm-lease preemption study — the SHM ARM ONLY ==="
+    echo "  NOT the study's verdict: the socket-daemon arm (needs a socket baseline) and the hybrid",
       " arm (never built) are ABSENT."
     echo "  logical cpus: ", ncpu, "   clients: ", clients,
       "   window: ", seconds, "s   reps: ", reps,
@@ -796,7 +800,7 @@ else:
       var admReps: seq[LoadPointResult]
       var ratioReps: seq[float]
       for rep in 0 ..< reps:
-        let path = getTempDir() / ("shmlease-m8-" & $getpid() & "-" & $mult &
+        let path = getTempDir() / ("shmlease-preempt-" & $getpid() & "-" & $mult &
           "-" & $rep & ".seg")
         let rr = runWindow(path, clients, loadProcs, int64(seconds) *
             1_000_000_000'i64,
@@ -865,7 +869,7 @@ else:
         echo "    blocking: parks=", t.parks, " fastAnswers=", t.fastAnswers,
           " wakes=", t.wakes, " wakeSyscalls=", t.wakeSyscalls,
           "   task ctx switches=", t.csw, " syscalls=", t.syscalls
-        echo "    RECLAMATION (M7): passes=", rr.reclaimPasses, " reclaimed=",
+        echo "    RECLAMATION: passes=", rr.reclaimPasses, " reclaimed=",
           rr.reclaimed, " liveSkipped=", rr.liveSkipped, " graceSkipped=",
           rr.graceSkipped
       # THE RANGE, not a point value.
@@ -903,8 +907,8 @@ else:
       echo ""
 
     echo "=== end. Read the ranges, not the point values. ==="
-    echo "NOT MEASURED HERE, and M8 is NOT complete without them: the socket-daemon",
-      " configuration (needs RunQuota's daemon and the M1 baseline, both deferred",
+    echo "NOT MEASURED HERE, and the study is NOT complete without them: the socket-daemon",
+      " configuration (needs RunQuota's daemon and a socket-daemon baseline, both deferred",
       " to the integration boundary) and the hybrid configuration (never built)."
 
   main()

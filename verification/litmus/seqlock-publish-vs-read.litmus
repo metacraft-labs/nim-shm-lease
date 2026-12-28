@@ -1,12 +1,11 @@
 C seqlock-publish-vs-read
 (*
- * MV3 PAIR (a): THE WRITER'S PAYLOAD STORES AGAINST ITS BUMP-TO-EVEN, VERSUS
+ * SEQLOCK PAIR (a): THE WRITER'S PAYLOAD STORES AGAINST ITS BUMP-TO-EVEN, VERSUS
  * THE READER'S SEQ LOAD AGAINST ITS PAYLOAD LOADS.
  *
  * This is the pair the published aggregate table's seqlock rests on for the
- * PUBLISH direction. RunQuota-Shared-Memory-Structures.md SS"Structures Not Yet
- * Built" specifies it in six words -- "release-store to publish" -- and this
- * file is what those six words have to forbid.
+ * PUBLISH direction. Its design says only "release-store to publish", and this
+ * file is what that has to forbid.
  *
  *     runquotad (writer)                | client (reader)
  *     seq  <- 1        (odd, relaxed)   | r0 <- seq   (ACQUIRE)
@@ -21,8 +20,8 @@ C seqlock-publish-vs-read
  * The `exists` clause is a reader that observed the PUBLISHED counter -- the
  * even value that says "round 1 is complete and stable" -- and then read a
  * payload word from BEFORE round 1. That reader passes both halves of its own
- * validation and returns a torn aggregate, which is the failure MV3 exists to
- * exclude.
+ * validation and returns a torn aggregate, which is the failure the seqlock
+ * model exists to exclude.
  *
  * RESULT (herd7 7.58, 2026-08-24): **FORBIDDEN / "Never"**, and the
  * `-RELAXED-control` companion is ALLOWED -- so the verdict is bought by the

@@ -1,10 +1,12 @@
-## A deliberately minimal SM-2 probe for an EXTERNAL syscall tracer.
+## A deliberately minimal probe, for an EXTERNAL syscall tracer, of the rule that
+## the uncontended fast path makes no system call.
 ##
-## The in-suite SM-2 assertions read the kernel's own per-task syscall counter
-## (`shm_lease/syscount`), which is exact and needs no privileges. This binary
-## exists for the other half of the campaign's wording — "verified by syscall
-## counting" with `strace` / `dtruss` — and for Linux, where there is no cheap
-## in-process counter and the external tracer is the only route.
+## The in-suite zero-syscall assertions read the kernel's own per-task syscall
+## counter (`shm_lease/syscount`), which is exact and needs no privileges. This
+## binary exists for the other half of how that rule is checked — by counting
+## syscalls with an external tracer, `strace` / `dtruss` — and for Linux, where
+## there is no cheap in-process counter and the external tracer is the only
+## route.
 ##
 ## It is written to make the trace trivial to read: everything before the measured
 ## region happens up front, the measured region is a bare loop over the two fast

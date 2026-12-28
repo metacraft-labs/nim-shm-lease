@@ -1,7 +1,7 @@
 AArch64 grant-bump-vs-waiters-aarch64
 (*
- * MV1 :first_target: on the OTHER model that decides it -- and the one this code
- * has actually been running on.
+ * The first ordering claim this tier settles, on the OTHER model that decides
+ * it -- and the one this code has actually been running on.
  *
  * P0, the publisher: STLR (the release store of `value`) then LDAR (the seq-cst
  * load of `waiters`). ARMv8's release/acquire pair is **RCsc**, which means an
@@ -23,7 +23,7 @@ AArch64 grant-bump-vs-waiters-aarch64
  * STATUS: FIXED. `wakeAll` / `wakeOne` now fence before loading `waiters`, and
  * the docstring states the fence -- not sequential consistency -- as the reason.
  * This file keeps recording that the UNFENCED form was already Forbidden HERE,
- * which is the explanation for why seven milestones of testing on this arm64 host
+ * which is the explanation for why all the testing on this arm64 host before it
  * never saw the defect. It is NOT an argument for removing the fence: the shipped
  * arm64 lowering is pinned by `grant-bump-vs-waiters-aarch64-FENCED.litmus`.
  *)

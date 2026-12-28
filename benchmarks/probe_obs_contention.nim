@@ -1,13 +1,14 @@
 ## THE SHARED-RING CONTENTION PROBE: what N processes appending to ONE ring cost
 ## each other on the ticket-CAS cache line.
 ##
-## Why this exists as a committed file rather than as a number in a record. M4's
-## gate REPORTS the shared-ring cost and deliberately does NOT assert on it (the
-## figure is bimodal on how closely the children's measured arms happen to align,
-## and a load-bearing assertion must not rest on that). The milestone record
-## nonetheless quoted a 1/3/6-producer figure taken from a standalone probe that was
-## never committed — i.e. a number nobody could regenerate. This file is that probe,
-## kept, so the figure is reproducible instead of remembered.
+## Why this exists as a committed file rather than as a number in a record. The
+## observation ring's multi-process gate REPORTS the shared-ring cost and
+## deliberately does NOT assert on it (the figure is bimodal on how closely the
+## children's measured arms happen to align, and a load-bearing assertion must not
+## rest on that). The 1/3/6-producer figures first came
+## from a standalone probe that was never committed — i.e. numbers nobody could
+## regenerate. This file is that probe, kept, so the figures are reproducible
+## instead of remembered.
 ##
 ## WHAT IT MEASURES. For each producer count, N real processes append a fixed number
 ## of records to ONE shared ring as fast as they can, with NOTHING between appends
@@ -19,7 +20,7 @@
 ## caveat: no execution stream can generate appends at this rate. RunQuota's
 ## observation is one record per EXECUTION, not one per microsecond. So this bounds
 ## THE SUBSTRATE under a load the design does not produce, and reducing it is what
-## M5's flat combining is for. It is not a cost anyone pays today.
+## the flat-combining arbiter is for. It is not a cost anyone pays today.
 ##
 ## HOW THE PROCESSES ARE MADE SIMULTANEOUS. Children are forked, then block on a
 ## barrier pipe; the parent releases every one of them with a single `close`. Without
@@ -29,7 +30,8 @@
 ## THE MAPPING IS PREFAULTED BEFORE THE FORK, so the children inherit page-table
 ## entries for a segment that is already resident and the timed loop is not
 ## measuring first-touch paging over tens of megabytes (~40 ns per append of pure
-## fault cost, which was one of the three harness defects M4's phase B had to fix).
+## fault cost, which was one of the three harness defects the observation ring's
+## perturbation test, gate B, had to fix).
 ##
 ## READ THE VARIANCE BEFORE QUOTING ANYTHING. Like every other benchmark in this
 ## repo the figures move run to run on a loaded host, and the contended ones move
@@ -180,11 +182,12 @@ else:
   # shape as a `tee` pipeline without `pipefail`, which this repo already had once.
   var anyConfigUnusable = false
   for producers in ProducerCounts:
-    # DISCARDED WARM-UP REPETITION, the same convention M4's phase B uses: a child
-    # that has just come off a blocking read pays the frequency ramp, a cold i-cache
-    # and a cold branch predictor on its first timed loop. That is a real cost of
-    # starting a process and it is not the cost of an append — measured at 115
-    # ns/append against 28 for the very first single-producer repetition.
+    # DISCARDED WARM-UP REPETITION, the same convention the observation ring's
+    # perturbation test (gate B) uses: a child that has just come off a blocking
+    # read pays the frequency ramp, a cold i-cache and a cold branch predictor on
+    # its first timed loop. That is a real cost of starting a process and it is
+    # not the cost of an append — measured at 115 ns/append against 28 for the
+    # very first single-producer repetition.
     discard runOne(producers, iters)
     var perRepMean: seq[float] = @[]
     var lo = 0.0

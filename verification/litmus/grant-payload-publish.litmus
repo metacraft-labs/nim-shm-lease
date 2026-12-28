@@ -9,9 +9,9 @@ C grant-payload-publish
  *     storeU64Relaxed(payload, grant)          |  loadU32Acquire(value)
  *     storeU32Release(value, cur + 1)          |  loadU64Acquire(payload)
  *
- * The spec's claim (SS"Grant-then-wake ordering"): "A waiter that observes the new
- * `value` with an acquire load has, by that release, necessarily observed the
- * payload written before it. So a waiter WAKES ALREADY HOLDING ITS GRANT."
+ * The grant-then-wake ordering claim: a waiter that observes the new `value`
+ * with an acquire load has, by that release, necessarily observed the payload
+ * written before it. So a waiter WAKES ALREADY HOLDING ITS GRANT.
  *
  * RESULT (herd7 7.58, 2026-08-17): **FORBIDDEN / "Never 0 3"**, and the
  * `-RELAXED-control` companion is ALLOWED -- so the verdict here is bought by the

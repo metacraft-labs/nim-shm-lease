@@ -2,22 +2,25 @@
 ##
 ## A shared-memory reservation has no kernel-guaranteed liveness signal — the
 ## socket transport gets one for free from connection closure, and this one does
-## not (`RunQuota-Shared-Memory-Transport.md` §5). The replacement is an explicit
-## anchor, and the spec is emphatic about all three components:
+## not: nothing tells the survivors that a process holding a shared-memory
+## reservation has died. The replacement is an explicit anchor, and all three of
+## its components are required:
 ##
 ##   * `bootId` — a segment file left over from a previous boot is meaningless,
 ##     because pids from that boot say nothing about this one.
 ##   * `ownerPid` — who created the segment.
 ##   * `ownerStartTime` — **start time is what defeats pid reuse.** Without it, a
 ##     new process that happens to be handed a dead owner's pid makes a stale
-##     segment look live (or, worse in M7, makes a live reservation look reclaimable).
+##     segment look live (or, worse for reclamation, makes a live reservation look
+##     reclaimable).
 ##
-## Reclamation itself is M7. The FIELDS and the predicate that consults them land
-## here in M2 deliberately, because the spec says the crash-safety discipline
-## "MUST be designed in from the start; it cannot be retrofitted onto a structure
-## whose operations are not individually recoverable". `ownerAliveAnchor` below is
-## already the M7 predicate, and `tests/test_shm_lease.nim` proves start time is
-## actually consulted by forging a same-pid / wrong-start-time anchor.
+## Reclamation itself lives in `shm_lease/reclaim`. The FIELDS and the predicate
+## that consults them were part of the first segment format deliberately, because
+## the crash-safety discipline has to be designed in from the start: it cannot be
+## retrofitted onto a structure whose operations are not individually
+## recoverable. `ownerAliveAnchor` below is the predicate reclamation uses, and
+## `tests/test_shm_lease.nim` proves start time is actually consulted by forging
+## a same-pid / wrong-start-time anchor.
 ##
 ## `processStartTime` returns 0 when the value cannot be determined (an exited
 ## process, a platform without the interface). A zero start time is treated as
@@ -26,16 +29,18 @@
 ##
 ## Three arms: Linux and macOS (below, unchanged), and WINDOWS, where the anchor is
 ## implemented ahead of the segments that carry it there because a consumer --
-## `runquota`'s published stats table -- already records and judges one. Its sources
-## are in `RunQuota-Shared-Memory-Structures.md` §"Implemented on Windows"; the one
-## that departs from the original design table is the boot id. Everything else lands
+## `runquota`'s published stats table -- already records and judges one. The
+## Windows sources are: the boot id from the kernel's boot time with every clock
+## step taken back out, the start time from `GetProcessTimes`, and liveness from
+## `OpenProcess` plus a zero-timeout wait (see the Windows arm below). The one that
+## departs from the obvious first choice is the boot id. Everything else lands
 ## on the portable arm, which reports no anchor at all.
 
 const anchorSupported* = defined(linux) or defined(macosx) or defined(windows)
 
 type AnchorVerdict* = enum
   ## Why an anchor was judged live or dead. Reported rather than collapsed to a
-  ## bool so M7's reclamation can log WHICH check fired.
+  ## bool so reclamation can log WHICH check fired.
   ##
   ## Declared once, for every arm: the verdict is part of the contract, not of
   ## any one platform's way of reaching it.
@@ -137,12 +142,12 @@ when defined(linux) or defined(macosx):
 elif defined(windows):
   # --- Windows arm -------------------------------------------------------------
   #
-  # `RunQuota-Shared-Memory-Structures.md` §"Anchoring without `/proc`" is the
-  # design: the boot + pid + start-time scheme ports unchanged, with different
-  # sources for each field. The one departure from that section's first table
-  # is the boot id, and the spec records why (§"The boot id on Windows"):
-  # "now minus `GetTickCount64()`" is not stable within a boot, and a boot id
-  # that moves makes every live segment read as `avStaleBoot`.
+  # Without `/proc`, the boot + pid + start-time scheme ports unchanged, with
+  # different sources for each field. The one departure from the obvious
+  # sources is the boot id: "now minus `GetTickCount64()`" is not stable within
+  # a boot, and a boot id that moves makes every live segment read as
+  # `avStaleBoot`, so the kernel's clock-step-corrected boot time is used
+  # instead (`bootId` below).
   import std/winlean
 
   const
@@ -228,7 +233,7 @@ elif defined(windows):
     ## daemon running as LocalSystem and a client in an ordinary session
     ## compute the same number.
     ##
-    ## NOT `now - GetTickCount64()`, which the design table first suggested.
+    ## NOT `now - GetTickCount64()`, the obvious first choice.
     ## That difference is only as stable as the wall clock: it drifts with every
     ## slew, jumps with every step, and straddles a millisecond boundary between
     ## any two calls, and a boot id that moves makes every live segment read as
@@ -276,7 +281,8 @@ else:
 
 when anchorSupported:
   proc anchorVerdict*(recordedBoot, recordedPid, recordedStart: uint64): AnchorVerdict =
-    ## The M7 predicate, landed in M2 so the fields are consulted from day one.
+    ## The reclamation predicate, part of the first segment format so the fields
+    ## are consulted from day one.
     if recordedPid == 0: return avNoOwner
     if recordedBoot != bootId(): return avStaleBoot
     if not pidAlive(recordedPid): return avOwnerGone

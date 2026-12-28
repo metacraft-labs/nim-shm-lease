@@ -1,9 +1,8 @@
 C header-magic-publish
 (*
- * PUBLISH-BEFORE-WRITE, the convention EVERY segment in this campaign obeys
- * (`RunQuota-Shared-Memory-Structures.md` SS"Conventions Every Segment Obeys"):
- * "the magic word is written LAST, with release ordering. A reader that observes
- * the magic has, by that release, observed every field written before it."
+ * PUBLISH-BEFORE-WRITE, the convention EVERY shared-memory segment obeys: the
+ * magic word is written LAST, with release ordering, so a reader that observes
+ * the magic has, by that release, observed every field written before it.
  *
  * Modelled on the lease segment: `budgetsOff` (a geometry field an attacher uses
  * to compute where the budget records are) is written first, then `magic` with a

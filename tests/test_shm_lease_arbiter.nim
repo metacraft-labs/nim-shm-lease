@@ -1,12 +1,12 @@
-## M5 UNIT TESTS — the flat-combining arbiter, against the four constraints MV2
-## derived BEFORE this code existed.
+## UNIT TESTS — the flat-combining arbiter, against the four constraints the
+## combiner model derived BEFORE this code existed.
 ##
 ## `verification/tla/shm_lease_combine.tla` is the specification these tests hold
 ## the implementation to, and the structure of this file follows it: one suite per
 ## constraint, each with a POSITIVE assertion and — where the mechanism can be
 ## turned off — a NEGATIVE CONTROL that switches exactly that mechanism off and
 ## requires the damage to appear. The negative controls are the point. This
-## campaign's recurring defect is a check that cannot fail (five instances so far),
+## project's recurring defect is a check that cannot fail (five instances so far),
 ## and a constraint whose absence has never been observed to hurt has not been
 ## shown to be load-bearing.
 ##
@@ -47,7 +47,7 @@ proc mkClient(l: ShmLease; slot: int): ArbiterClient =
 # The words themselves.
 # ===========================================================================
 
-suite "M5 arbiter: the two words MV2 pinned":
+suite "arbiter: the two words the combiner model pinned":
   test "the role word carries owner, epoch AND the commit flag":
     # CONSTRAINT 1 at the encoding level: the commit flag is a BIT INSIDE the role
     # word, so a CAS that changes the owner necessarily invalidates a CAS that
@@ -103,8 +103,8 @@ suite "M5 arbiter: the two words MV2 pinned":
 # The segment binding.
 # ===========================================================================
 
-suite "M5 arbiter: binding to a lease segment":
-  test "a segment with request slots exposes an arbiter; an M2-era one does not":
+suite "arbiter: binding to a lease segment":
+  test "a segment with request slots exposes an arbiter; one without request slots does not":
     let (path, l) = newSeg("bind")
     defer: cleanup(path)
     check l.available
@@ -116,11 +116,12 @@ suite "M5 arbiter: binding to a lease segment":
     check v.combineSeq() == 0'u64
     check roleIsFree(v.roleSnapshot())
 
-    # M2 IS BYTE-FOR-BYTE UNTOUCHED: no request slots means the M2 size exactly,
-    # and adding the slots did not move the format version (widening the epoch
-    # later did, to 2; see `ShmLeaseFormatVersion`). This is what lets M5 extend the shared
-    # structure in place, as `RunQuota-Shared-Memory-Structures.md` requires,
-    # without invalidating a segment M2 wrote.
+    # THE PACKED-BUDGET SEGMENT IS BYTE-FOR-BYTE UNTOUCHED: no request slots means
+    # the pre-arbiter size exactly, and adding the slots did not move the format
+    # version (widening the epoch later did, to 2; see `ShmLeaseFormatVersion`).
+    # This is what lets the arbiter extend the shared structure in place — a
+    # shared structure grows by appending, never by moving what an older writer
+    # laid out — without invalidating a segment written before the arbiter existed.
     check leaseSegmentSize(1) == leaseSegmentSize(1, 0)
     let path2 = freshPath("m2era")
     defer: cleanup(path2)
@@ -156,7 +157,7 @@ suite "M5 arbiter: binding to a lease segment":
 # One round, end to end.
 # ===========================================================================
 
-suite "M5 arbiter: a combine round":
+suite "arbiter: a combine round":
   test "bulk admission: what fits is granted, what does not stays pending":
     let (path, l) = newSeg("round")
     defer: cleanup(path)
@@ -264,8 +265,9 @@ suite "M5 arbiter: a combine round":
     lv.detach()
 
   test "an empty board does NOT burn an epoch":
-    # `workPending` is the guard, and MV2 needs it: without it the epoch counter
-    # runs away on empty rounds and `EpochBoundNotBinding` stops being provable.
+    # `workPending` is the guard, and the combiner model needs it: without it
+    # the epoch counter runs away on empty rounds and `EpochBoundNotBinding`
+    # stops being provable.
     let (path, l) = newSeg("nowork")
     defer: cleanup(path)
     var a = mkClient(l, 0)
@@ -286,10 +288,11 @@ suite "M5 arbiter: a combine round":
     # long as it is unfittable — and before `decidableWork` existed, every call
     # here committed a full round that granted nothing and advanced the epoch.
     # MEASURED THEN: ten calls, ten committed rounds, `grants == 0` in each, the
-    # role epoch 1 -> 11. That is the unbounded churn MV2 rules out with
-    # `EpochBoundNotBinding`, and it is what filled the gate's single-combiner arm
-    # with 1024 empty rounds until the lone combiner stopped and stranded its
-    # peers. The assertion is the whole loop: EXACTLY ONE round runs.
+    # role epoch 1 -> 11. That is the unbounded churn the combiner model rules
+    # out with `EpochBoundNotBinding`, and it is what filled the gate's
+    # single-combiner arm with 1024 empty rounds until the lone combiner stopped
+    # and stranded its peers. The assertion is the whole loop: EXACTLY ONE round
+    # runs.
     let (path, l) = newSeg("undecidable")
     defer: cleanup(path)
     var a = mkClient(l, 0)
@@ -326,7 +329,7 @@ suite "M5 arbiter: a combine round":
     var lv = l
     lv.detach()
 
-  test "the arbiter works through a SECOND mapping at a different base (SM-7)":
+  test "the arbiter works through a SECOND mapping at a different base (position independence)":
     let (path, l) = newSeg("bases")
     defer: cleanup(path)
     var a = mkClient(l, 0)
@@ -356,13 +359,13 @@ suite "M5 arbiter: a combine round":
 # CONSTRAINT 1 — commit and role transfer resolve in ONE CAS on ONE word.
 # ===========================================================================
 
-suite "M5 constraint 1: the commit CAS is the CAS the steal invalidates":
+suite "arbiter constraint 1: the commit CAS is the CAS the steal invalidates":
   test "a stolen-from combiner's commit FAILS; the same commit in the OTHER word would not":
     # `shm_lease_combine_unfenced_MC.cfg` violates `NeverBoth` on a 13-state trace:
     # a combiner stalls at its commit, is stolen from, resumes, and commits a round
-    # the stealer already discarded. MV2's necessary condition is that the commit
-    # and the role transfer be resolved by a single CAS on a single word. This test
-    # is that condition, executed.
+    # the stealer already discarded. The combiner model's necessary condition is
+    # that the commit and the role transfer be resolved by a single CAS on a
+    # single word. This test is that condition, executed.
     let (path, l) = newSeg("fence")
     defer: cleanup(path)
     var a = mkClient(l, 0)
@@ -400,9 +403,10 @@ suite "M5 constraint 1: the commit CAS is the CAS the steal invalidates":
 
   test "a round abandoned mid-flight leaves the ledger and the budget intact":
     # The damage clause: a discarded round must leave NO trace. Here the round is
-    # abandoned by the fence rather than by a crash (crash injection is M7), and
-    # the check is `BudgetExact`'s shape — at quiescence the budget word equals
-    # exactly what the committed ledger says is left.
+    # abandoned by the fence rather than by a crash (crash injection is the
+    # kill-injection suite's job), and the check is `BudgetExact`'s shape — at
+    # quiescence the budget word equals exactly what the committed ledger says
+    # is left.
     let (path, l) = newSeg("discard")
     defer: cleanup(path)
     var a = mkClient(l, 0)
@@ -443,7 +447,7 @@ suite "M5 constraint 1: the commit CAS is the CAS the steal invalidates":
 # CONSTRAINT 2 — the budget word is a CACHE, never an accumulator.
 # ===========================================================================
 
-suite "M5 constraint 2: the budget word is derived, not decremented":
+suite "arbiter constraint 2: the budget word is derived, not decremented":
   test "grant, release and recompute leave the word EXACTLY right":
     let (path, l) = newSeg("cache")
     defer: cleanup(path)
@@ -554,7 +558,7 @@ suite "M5 constraint 2: the budget word is derived, not decremented":
 # CONSTRAINT 3 — serialise per slot AND carry the epoch in the published value.
 # ===========================================================================
 
-suite "M5 constraint 3: serialisation AND the epoch in the value":
+suite "arbiter constraint 3: serialisation AND the epoch in the value":
   test "republishing an answered slot is a NO-OP, because the value IS the epoch":
     let (path, l) = newSeg("idem")
     defer: cleanup(path)
@@ -583,10 +587,11 @@ suite "M5 constraint 3: serialisation AND the epoch in the value":
 
   test "NEGATIVE CONTROL: a counter bump republishes, and wakes EXCEED grants":
     # `IdempotentPublish = FALSE` — which is what `publishGrant` does today
-    # (`value + 1`), and the reason MV1's precondition existed at all. A stealer
-    # completing a committed round cannot tell whether the dead combiner already
-    # published; with a counter it republishes and the waiter's word moves twice
-    # for one grant. SM-3 is `wakes <= grants`, and here it fails.
+    # (`value + 1`), and the reason the wait model's precondition existed at
+    # all. A stealer completing a committed round cannot tell whether the dead
+    # combiner already published; with a counter it republishes and the waiter's
+    # word moves twice for one grant. No wake amplification means `wakes <=
+    # grants`, and here it fails.
     let (path, l) = newSeg("countermut")
     defer: cleanup(path)
     var a = mkClient(l, 0)
@@ -603,7 +608,7 @@ suite "M5 constraint 3: serialisation AND the epoch in the value":
     check v.valueAt(0) != val                    # ...it moved AGAIN, for one grant
     check r2.published == 2                      # two publications, one new grant
     check r2.grants == 1
-    check r2.wakes > r2.grants                   # SM-3 VIOLATED, observed
+    check r2.wakes > r2.grants                   # wakes <= grants VIOLATED, observed
     var lv = l
     lv.detach()
 
@@ -668,7 +673,7 @@ suite "M5 constraint 3: serialisation AND the epoch in the value":
 # CONSTRAINT 4 — the steal detector: the anchor check AND a bounded timeout.
 # ===========================================================================
 
-suite "M5 constraint 4: the steal detector needs both halves":
+suite "arbiter constraint 4: the steal detector needs both halves":
   test "with the timeout disabled and a LIVE holder, nobody steals":
     let (path, l) = newSeg("nosteal")
     defer: cleanup(path)
@@ -692,13 +697,15 @@ suite "M5 constraint 4: the steal detector needs both halves":
     # This is the half that buys PROGRESS. With the timeout set beyond the life of
     # the test, the only thing that can recover admission is the boot+pid+start
     # anchor — and it does. Deleting the anchor check leaves this test hanging on
-    # the timeout, which is exactly the liveness cost MV2's Finding 5 describes.
+    # the timeout, which is exactly the liveness cost the combiner model's
+    # Finding 5 describes.
     let (path, l) = newSeg("anchor")
     defer: cleanup(path)
     var b = mkClient(l, 1)
     let v = b.view
     # Slot 0's anchor names a pid that does not exist, so it reads as gone. (A
-    # forged anchor is how M2 proves start time is consulted; same technique.)
+    # forged anchor is how the packed-budget tests prove start time is
+    # consulted; same technique.)
     let off = v.slotOffset(0)
     let deadPid = cast[ptr uint64](addr v.base[off + RqOffOwnerPid])
     let deadStart = cast[ptr uint64](addr v.base[off + RqOffOwnerStart])
@@ -721,8 +728,8 @@ suite "M5 constraint 4: the steal detector needs both halves":
 
   test "the bounded TIMEOUT recovers a role held by a process that is merely stuck":
     # The other half. The holder here is this very process — alive, anchor green,
-    # and not making progress. Only the timeout can recover it, and MV2 says an
-    # early fire costs a wasted round rather than correctness.
+    # and not making progress. Only the timeout can recover it, and the combiner
+    # model shows an early fire costs a wasted round rather than correctness.
     let (path, l) = newSeg("timeout")
     defer: cleanup(path)
     var a = mkClient(l, 0)
@@ -747,12 +754,12 @@ suite "M5 constraint 4: the steal detector needs both halves":
 # The inherited precondition, and the coherence detector.
 # ===========================================================================
 
-suite "M5: publishGrant's precondition is now satisfied BY CONSTRUCTION":
+suite "arbiter: publishGrant's precondition is now satisfied BY CONSTRUCTION":
   test "a slot with an outstanding grant REFUSES a second request":
-    # M3 documented "at most one outstanding grant per slot" as a contract that
-    # "is not enforced here" and left M5 owing a decision. This is the decision:
-    # a second grant cannot be published into a slot because a second REQUEST
-    # cannot exist there.
+    # The wait word documented "at most one outstanding grant per slot" as a
+    # contract that "is not enforced here" and left the arbiter owing a
+    # decision. This is the decision: a second grant cannot be published into a
+    # slot because a second REQUEST cannot exist there.
     let (path, l) = newSeg("precond")
     defer: cleanup(path)
     var a = mkClient(l, 0)
@@ -784,11 +791,11 @@ suite "M5: publishGrant's precondition is now satisfied BY CONSTRUCTION":
     var lv = l
     lv.detach()
 
-suite "M5: a combine round is syscall-free":
+suite "arbiter: a combine round is syscall-free":
   test "a round that answers nobody parked enters the kernel ZERO times":
-    # The milestone requires combine rounds to be "bounded, allocation-free, and
-    # syscall-free". The only syscall a round can make is the wake of a waiter it
-    # has just answered, and M3's waker fast path skips even that when nobody is
+    # A combine round is bounded, allocation-free and syscall-free. The only
+    # syscall a round can make is the wake of a waiter it has just answered, and
+    # the wait word's waker fast path skips even that when nobody is
     # parked — so a round over unparked waiters must cost exactly nothing, and the
     # kernel's own counter is what says so.
     if not syscallCountAvailable():
@@ -800,7 +807,8 @@ suite "M5: a combine round is syscall-free":
       defer: cleanup(path)
       var a = mkClient(l, 0)
       var b = mkClient(l, 1)
-      # Calibrate the counter in-suite before trusting it, as M3 and M4 both do.
+      # Calibrate the counter in-suite before trusting it, as the wait-word and
+      # observation-ring suites both do.
       let c0 = unixSyscallCount()
       for i in 0 ..< 200: discard getppid()
       let calib = unixSyscallCount() - c0
@@ -822,13 +830,13 @@ suite "M5: a combine round is syscall-free":
       let b2 = unixSyscallCount()
       discard wakeRaw(a.view.base, a.view.slotOffset(0))
       check unixSyscallCount() - b2 > 0'u64
-      echo "  [m5] round syscalls=", delta, " (calibration ", calib,
+      echo "  [arbiter] round syscalls=", delta, " (calibration ", calib,
         " for 200 getppid), wakes=", r.wakes, " wakeSyscalls=", r.wakeSyscalls
       var lv = l
       lv.detach()
 
 # ===========================================================================
-# M6 — THE ANTI-STARVATION POLICY: arrival order, and ONE reservation head.
+# THE ANTI-STARVATION POLICY: arrival order, and ONE reservation head.
 # ===========================================================================
 #
 # Policy, not the claim, is the actual obstacle.
@@ -841,7 +849,7 @@ suite "M5: a combine round is syscall-free":
 # when it stops. Each has a control that switches exactly the mechanism under test
 # off, in the same board, and requires the behaviour to change.
 
-suite "M6 rule 1: the scan runs in ARRIVAL order, not slot order":
+suite "anti-starvation rule 1: the scan runs in ARRIVAL order, not slot order":
   test "requests published in REVERSE slot order are decided oldest first":
     # THE FALSIFIABLE PAIR. Three clients publish in reverse slot order, so
     # arrival order and slot order are exact opposites and no run can satisfy both
@@ -863,7 +871,8 @@ suite "M6 rule 1: the scan runs in ARRIVAL order, not slot order":
     check c0.tryCombine(r) == cbCommitted
     check r.decisionCount == 3
     check r.grants == 3
-    # OLDEST FIRST: slots 2, 1, 0 — the exact reverse of the slot order M5 used.
+    # OLDEST FIRST: slots 2, 1, 0 — the exact reverse of the slot order the
+    # arbiter first used.
     check r.decisions[0].slot == 2'u16
     check r.decisions[1].slot == 1'u16
     check r.decisions[2].slot == 0'u16
@@ -888,7 +897,7 @@ suite "M6 rule 1: the scan runs in ARRIVAL order, not slot order":
     check r.decisions[0].slot == 0'u16
     check r.decisions[1].slot == 1'u16
     check r.decisions[2].slot == 2'u16
-    # ...and the tickets DESCEND, which is the inversion the M5 gate's replay
+    # ...and the tickets DESCEND, which is the inversion the arbiter gate's replay
     # counts and requires to be zero on the shipping path.
     var inversions = 0
     for i in 1 ..< r.decisionCount:
@@ -917,11 +926,12 @@ suite "M6 rule 1: the scan runs in ARRIVAL order, not slot order":
     check r.decisions[0].slot == 1'u16              # B, which waited, goes first
 
   test "publishing a request costs ZERO kernel syscalls":
-    # M6 put a monotonic-clock read on the publish path, and `publishRequest`'s
-    # docstring says it never enters the kernel. `CLOCK_MONOTONIC` is served from
-    # the commpage on macOS and the vDSO on Linux, so that is TRUE — but a claim
-    # about syscalls is exactly the kind this campaign measures rather than
-    # asserts, so the kernel's own counter says it.
+    # The anti-starvation policy put a monotonic-clock read on the publish path,
+    # and `publishRequest`'s docstring says it never enters the kernel.
+    # `CLOCK_MONOTONIC` is served from the commpage on macOS and the vDSO on
+    # Linux, so that is TRUE — but a claim about syscalls is exactly the kind
+    # this project measures rather than asserts, so the kernel's own counter
+    # says it.
     if not syscallCountAvailable():
       echo "  [skip] no in-process kernel syscall counter on this platform"
       skip()
@@ -940,24 +950,25 @@ suite "M6 rule 1: the scan runs in ARRIVAL order, not slot order":
         if a.publishRequest(vec(1, 1, 1, 1)) == psPublished: inc published
         # Settle the request without leaving the process: one round, collect,
         # release. The round wakes nobody parked, so it is syscall-free too (the
-        # M5 suite measures that separately).
+        # arbiter suite measures that separately).
         discard a.tryCombine(r)
         discard a.collectAnswer()
         discard a.releaseGrant()
       let delta = unixSyscallCount() - before
       check published == 500
       check delta == 0'u64
-      echo "  [m6] 500 publish/round/collect/release cycles cost ", delta,
+      echo "  [anti-starvation] 500 publish/round/collect/release cycles cost ", delta,
         " syscalls (calibration ", calib, " for 200 getppid)"
       var lv = l
       lv.detach()
 
-suite "M6 rule 2: the OLDEST blocked request holds capacity idle":
+suite "anti-starvation rule 2: the OLDEST blocked request holds capacity idle":
   test "a small claim that FITS is refused because an older large one is waiting":
-    # THE WHOLE OF M6 IN ONE BOARD. `A` holds 6 of 8 CPU slots. `B` then asks for
-    # 4 — which does not fit — and `C`, later, asks for 2, which does. First fit
-    # grants C and B waits for as long as the C-shaped requests keep coming; the
-    # reservation refuses C and keeps the 2 free slots for B.
+    # THE WHOLE ANTI-STARVATION POLICY IN ONE BOARD. `A` holds 6 of 8 CPU slots.
+    # `B` then asks for 4 — which does not fit — and `C`, later, asks for 2,
+    # which does. First fit grants C and B waits for as long as the C-shaped
+    # requests keep coming; the reservation refuses C and keeps the 2 free slots
+    # for B.
     let (path, l) = newSeg("reserve")
     defer: cleanup(path)
     var a = mkClient(l, 0)
@@ -974,9 +985,10 @@ suite "M6 rule 2: the OLDEST blocked request holds capacity idle":
     check c.publishRequest(vec(2, 2, 1, 2)) == psPublished   # younger, DOES fit
 
     # THE CAPACITY IS FREE AND IS NOT GIVEN OUT — and the arbiter does not even
-    # take the role to say so, which is the interaction between M6's reservation
-    # and M5's `decidableWork` gate: nothing can be granted or permanently
-    # refused, so no round runs and no epoch is burned while the hold lasts.
+    # take the role to say so, which is the interaction between the policy's
+    # reservation and the arbiter's `decidableWork` gate: nothing can be granted
+    # or permanently refused, so no round runs and no epoch is burned while the
+    # hold lasts.
     check vecFits(vec(2, 2, 1, 2), v.capacity - v.heldSum())  # C would fit...
     check not v.decidableWork()                               # ...and is refused
     let epoch0 = roleEpoch(v.roleSnapshot())
@@ -986,7 +998,7 @@ suite "M6 rule 2: the OLDEST blocked request holds capacity idle":
 
     # THE CONTROL: the identical board with the reservation switched off. C is
     # grantable, a round runs, and the 2 free slots go to the request that arrived
-    # SECOND — which is the starvation this milestone exists to remove.
+    # SECOND — which is the starvation this policy exists to remove.
     var c2 = l.arbiterClient(2)
     c2.slot = 2
     c2.mutations = {amNoReserve}
@@ -1108,11 +1120,11 @@ suite "M6 rule 2: the OLDEST blocked request holds capacity idle":
     check head.tryCombine(r) == cbCommitted
     check head.collectAnswer() == ansGranted     # ...and the head is served
 
-suite "M6: decidableWork stayed EXACT under the new policy":
+suite "anti-starvation: decidableWork stayed EXACT under the new policy":
   test "over a sweep of boards, the gate and the round agree":
-    # M5's verification failed TWICE on this predicate drifting from the loop it
-    # gates, so M6 asserts the equivalence executably rather than in a comment.
-    # The property, in both directions:
+    # The arbiter's verification failed TWICE on this predicate drifting from
+    # the loop it gates, so the anti-starvation policy asserts the equivalence
+    # executably rather than in a comment. The property, in both directions:
     #   * `decidableWork` true  =>  the round COMMITS (it stamped at least one
     #     ledger entry, or published an outstanding one);
     #   * `decidableWork` false =>  `tryCombine` returns `cbNoWork` WITHOUT
@@ -1167,5 +1179,5 @@ suite "M6: decidableWork stayed EXACT under the new policy":
     # of them would prove half of the equivalence and read as a pass.
     check trueCases > 0
     check falseCases > 0
-    echo "  [m6] decidableWork sweep: ", trueCases, " decidable / ", falseCases,
+    echo "  [anti-starvation] decidableWork sweep: ", trueCases, " decidable / ", falseCases,
       " not, over 400 perturbations"

@@ -1,4 +1,5 @@
-## **M7 — RECLAMATION (SM-6), and the pid-reuse negative test the gate names.**
+## **RECLAMATION (no leaked capacity: a dead client's reservation is reclaimed),
+## and the pid-reuse negative test the crash-safety gate names.**
 ##
 ## MOCKS: none. Every process here is a real forked process, every death is a real
 ## `SIGKILL`, every anchor is read out of a real shared segment, and every liveness
@@ -7,9 +8,10 @@
 ## comment on that suite, which states exactly what is constructed, why a natural
 ## reuse is unreachable in a test, and why the constructed state is not weaker.
 ##
-## WHAT THIS FILE PROVES, AND IN BOTH DIRECTIONS. SM-6 is not one property, it is
-## two, and this campaign has already watched one bound produce its own opposite
-## defect (M5's epoch bound produced a deadlock; M6's reservation could trivially
+## WHAT THIS FILE PROVES, AND IN BOTH DIRECTIONS. "No leaked capacity" is not one
+## property, it is two, and this library has already watched one bound produce its
+## own opposite defect (the arbiter's epoch bound produced a deadlock; the
+## anti-starvation policy's reservation could trivially
 ## produce underutilization). Reclamation's mirror image is RECLAIMING A LIVE
 ## HOLDER, so every assertion below is paired:
 ##
@@ -68,7 +70,7 @@ proc grantPending(c: var ArbiterClient; rounds = 200): bool =
 # 1. A client killed while holding a reservation has it reclaimed.
 # ---------------------------------------------------------------------------
 
-suite "M7 SM-6: a dead client's reservation is reclaimed":
+suite "reclamation: a dead client's reservation is reclaimed":
   test "SIGKILL while holding a grant leaks capacity until a pass reclaims it":
     let path = freshPath("dead")
     defer: cleanup(path)
@@ -106,8 +108,8 @@ suite "M7 SM-6: a dead client's reservation is reclaimed":
     # THE LEAK, MEASURED RATHER THAN ASSERTED AWAY. With the holder gone and no
     # reclamation, its grant is still an effective ledger entry, so `heldSum` still
     # counts it and every subsequent action sees a smaller machine. This is the
-    # state SM-6 exists to forbid, and it is the counterfactual that makes the
-    # reclaim assertions below mean something.
+    # leaked-capacity state reclamation exists to forbid, and it is the
+    # counterfactual that makes the reclaim assertions below mean something.
     check v.heldSum() == ChildWant
     check v.budgetCache() == Cap - ChildWant
     check ledgerDec(v.ledgerAt(1)) == ldGrant
@@ -157,7 +159,7 @@ suite "M7 SM-6: a dead client's reservation is reclaimed":
 # 2. A LIVE holder is never reclaimed — and the mutation that reclaims it.
 # ---------------------------------------------------------------------------
 
-suite "M7 SM-6: reclamation must never touch a live holder":
+suite "reclamation: must never touch a live holder":
   test "a live holder survives every pass; dropping the anchor check reclaims it":
     let path = freshPath("live")
     defer: cleanup(path)
@@ -227,7 +229,7 @@ suite "M7 SM-6: reclamation must never touch a live holder":
 # 3. PID REUSE — the gate's negative test, in both directions.
 # ---------------------------------------------------------------------------
 
-suite "M7: pid reuse does not make a live reservation reclaimable":
+suite "reclamation: pid reuse does not make a live reservation reclaimable":
   test "same pid, new process, same boot: the live slot survives, the stale one goes":
     ## WHAT IS CONSTRUCTED AND WHAT IS REAL, stated before the code because the
     ## honesty of this test is the whole point of it.
@@ -340,7 +342,7 @@ suite "M7: pid reuse does not make a live reservation reclaimable":
     check leaked.reclaimed == 0
     check leaked.action[0] == saLive
     check leaked.verdict[0] == avLive          # WRONG, and only start time knows
-    check v3.heldSum() == ParentWant           # <-- the leak SM-6 forbids
+    check v3.heldSum() == ParentWant           # <-- the leak reclamation forbids
 
     # ...while the shipping reclaimer, on that same board, gives it back.
     var good = newReclaimer(v3, graceNs = 0)
@@ -359,7 +361,7 @@ suite "M7: pid reuse does not make a live reservation reclaimable":
 #    the admission ORDER, and a dead reservation head would block it forever.
 # ---------------------------------------------------------------------------
 
-suite "M7 SM-5: a dead client's PENDING request does not wedge the scan":
+suite "crash recoverability: a dead client's PENDING request does not wedge the scan":
   test "a request published by a process that then dies is reclaimed":
     let path = freshPath("pending")
     defer: cleanup(path)
@@ -376,10 +378,10 @@ suite "M7 SM-5: a dead client's PENDING request does not wedge the scan":
     check v.heldSum() == ParentWant                  # free is now (7, 60, 7, 90)
 
     # The dead client then asks for MORE than is free but LESS than the machine
-    # has in total, so under M6's policy it is not refusable and becomes the
-    # RESERVATION HEAD — capacity held idle for a process that will never collect.
-    # That is the shape SM-5 is about: not corruption, but admission stopped by a
-    # corpse.
+    # has in total, so under the anti-starvation policy it is not refusable and
+    # becomes the RESERVATION HEAD — capacity held idle for a process that will
+    # never collect. That is the shape "a death never deadlocks admission" is
+    # about: not corruption, but admission stopped by a corpse.
     let pid = fork()
     if pid == 0:
       var l2 = attachLeaseSegment(path)
@@ -430,7 +432,7 @@ suite "M7 SM-5: a dead client's PENDING request does not wedge the scan":
 #    structurally cannot cover.
 # ---------------------------------------------------------------------------
 
-suite "M7: the grace is what stops a pass judging a two-step write":
+suite "reclamation: the grace is what stops a pass judging a two-step write":
   test "a slot mid-registration survives every pass; rmNoGrace yanks it on the first":
     ## WHY THIS NEEDS ITS OWN TEST RATHER THAN RIDING ON THE ANCHOR ONES. The
     ## shipping rule is "the anchor is NOT `avLive` **AND** the words have been
@@ -504,10 +506,10 @@ suite "M7: the grace is what stops a pass judging a two-step write":
     check d.reclaimed == 0
     check stateOf(v.stateAt(1)) == rqIdle
 
-    # THE MUTATION, AND IT IS THE CONTROL THE MILESTONE, BOTH READMEs AND THE
-    # VERIFICATION RECORD ALL CITE. Identical board, identical grace value, one
-    # live registrant rewound into the identical window — and `rmNoGrace` acts on
-    # the FIRST observation.
+    # THE MUTATION, AND IT IS THE CONTROL THE CRASH-SAFETY GATE, BOTH READMEs
+    # AND THE VERIFICATION RECORD ALL CITE. Identical board, identical grace
+    # value, one live registrant rewound into the identical window — and
+    # `rmNoGrace` acts on the FIRST observation.
     var w2 = l.arbiterClient(2)
     check w2.registerSlot(2)
     v.writeSlotAnchor(2, 0, 0)
@@ -529,7 +531,9 @@ suite "M7: the grace is what stops a pass judging a two-step write":
     # THE DAMAGE, MEASURED. A slot yanked back to `rqFree` is re-registerable, so
     # a second live client takes the slot the first one believes it owns — and the
     # first one then publishes into it, locking the real owner out. Two live
-    # clients, one slot: the state M5's per-slot serialisation exists to forbid.
+    # clients, one slot: the state the arbiter's per-slot serialisation exists
+    # to forbid.
+
     var other = l.arbiterClient(2)
     check other.registerSlot(2)
     check w2.publishRequest(ParentWant) == psPublished

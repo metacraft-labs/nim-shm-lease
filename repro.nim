@@ -1,6 +1,7 @@
 ## Source-library interface for engine-driven consumers such as RunQuota.
-## Cross-Repo-Source-Consumption §4.2a exports src/ through nimPathDirs;
-## consuming this library does not build or run its test suite (SC-12).
+## A consumer compiles this library from source: the package exports src/
+## through nimPathDirs, so importing it puts src/ on the consumer's Nim path,
+## and consuming it neither builds nor runs this repository's test suite.
 import repro_project_dsl
 
 package shm_lease:

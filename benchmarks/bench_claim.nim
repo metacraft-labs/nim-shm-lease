@@ -2,10 +2,11 @@
 ##
 ## Scope note: this is the POC's OWN benchmark. The comparison that decides whether
 ## shared-memory admission is worth adopting — socket round trip versus this, as a
-## fraction of real build wall time — is campaign M1 (baseline) and M8 (verdict),
-## both of which need a real `repro build` and a real RunQuota daemon. Phase 1 is
-## explicitly isolated-component work, so nothing here depends on either, and no
-## number here should be read as a verdict.
+## fraction of real build wall time — needs a socket-daemon baseline and a
+## verdict from the preemption study's full comparison, both of which need a real
+## `repro build` and a real RunQuota daemon. This library is deliberately
+## isolated-component work, so nothing here depends on either, and no number here
+## should be read as a verdict.
 ##
 ## What it measures:
 ##   1. uncontended claim + release, single process, single thread — the fast path
@@ -13,8 +14,8 @@
 ##   2. the same over a two-word (machine + pool) claim, to price the fixed-order
 ##      multi-word path;
 ##   3. contended claim + release across T threads on one budget word, to show how
-##      the CAS retry rate grows — the number M8's preemption study needs a baseline
-##      for.
+##      the CAS retry rate grows — the number the preemption study needs a
+##      baseline for.
 ##
 ## Run with `just bench` (release mode).
 ##
@@ -25,8 +26,8 @@
 ## an earlier 147 ns — roughly a 2x spread on the same binary and the same machine.
 ## The uncontended figure is the only one with a usable range (24-46 ns on one budget
 ## word). So: run it several times, quote a RANGE, and treat a single number from a
-## single run as noise. The measurement that actually decides anything is campaign
-## M1/M8 against the socket, on an unloaded host.
+## single run as noise. The measurement that actually decides anything is the
+## comparison against the socket daemon, on an unloaded host.
 
 import std/[monotimes, os, posix, strutils, times]
 import shm_lease
@@ -109,7 +110,7 @@ proc benchContended(threads: int) =
 
 when isMainModule:
   echo "nim-shm-lease packed-budget reservation, ", hostOS, "/", hostCPU
-  echo "  (POC-local numbers only; the socket comparison is campaign M1/M8)"
+  echo "  (POC-local numbers only; the socket comparison is measured elsewhere)"
   benchUncontended(-1, "uncontended, 1 budget word (machine)   ")
   benchUncontended(0, "uncontended, 2 budget words (machine+pool)")
   for t in [1, 2, 4, 8]:

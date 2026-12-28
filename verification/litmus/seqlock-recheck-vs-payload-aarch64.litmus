@@ -1,6 +1,6 @@
 AArch64 seqlock-recheck-vs-payload-aarch64
 (*
- * MV3 PAIR (b) ON THE HARDWARE MODEL. The reader's acquire fence is `DMB ISHLD`
+ * SEQLOCK PAIR (b) ON THE HARDWARE MODEL. The reader's acquire fence is `DMB ISHLD`
  * (load-load / load-store), which is what `atomic_thread_fence(acquire)`
  * compiles to on AArch64; the writer's release fences are `DMB ISH`.
  *

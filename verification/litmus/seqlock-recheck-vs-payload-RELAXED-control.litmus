@@ -6,8 +6,8 @@ C seqlock-recheck-vs-payload-RELAXED-control
  * this control isolates the READER'S half of the ordering, so a Sometimes here
  * cannot be blamed on the publish side.
  *
- * MV3's gate requires it: "a relaxed variant of EACH pair MUST produce the torn
- * read under at least one of C11/ARMv8".
+ * The seqlock model requires it: a relaxed variant of EACH pair must produce
+ * the torn read under at least one of C11/ARMv8.
  *
  * RESULT (herd7 7.58, 2026-08-24): **ALLOWED / "Sometimes"**. The reader's two
  * seq loads agree, its validation passes, and the value it returns straddles a

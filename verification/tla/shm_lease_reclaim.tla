@@ -1,20 +1,20 @@
 ----------------------------- MODULE shm_lease_reclaim -----------------------------
 (***************************************************************************)
-(* M7 — THE RESERVATION AND THE COMBINE PROTOCOL, MODELLED TOGETHER, WITH  *)
-(* DEATH AND RECLAMATION.                                                  *)
+(* RECLAMATION — THE RESERVATION AND THE COMBINE PROTOCOL, MODELLED         *)
+(* TOGETHER, WITH DEATH AND RECLAMATION.                                    *)
 (*                                                                         *)
-(* THIS MODULE EXISTS BECAUSE M6 SAID IT WAS OWED, AND SAID SO IN ITS OWN   *)
-(* `:deferred:` (4): "THE RESERVATION AND THE COMBINE PROTOCOL ARE MODELLED *)
-(* SEPARATELY AND NEVER TOGETHER. `shm_lease_admit.tla` has the requeue and *)
-(* the release MV2's `:deferred:` asked for, but no role, no epoch, no      *)
-(* steal and no death; `shm_lease_combine.tla` still has no release and no  *)
-(* requeue. So a reservation interacting with a combiner that dies          *)
-(* mid-round is checked by NEITHER model. A model with both is the right    *)
-(* thing to build before M7 puts reclamation on the ledger entry."          *)
+(* THIS MODULE EXISTS BECAUSE THE ANTI-STARVATION WORK RECORDED IT AS OWED: *)
+(* the reservation and the combine protocol were modelled separately and    *)
+(* never together. `shm_lease_admit.tla` has the requeue and the release    *)
+(* the combiner model had left out, but no role, no epoch, no steal and no  *)
+(* death; `shm_lease_combine.tla` still has no release and no requeue. So a *)
+(* reservation interacting with a combiner that dies mid-round was checked  *)
+(* by NEITHER model, and a model with both was the right thing to build     *)
+(* before reclamation touches the ledger entry.                             *)
 (*                                                                         *)
 (* This is that model. It takes `shm_lease_admit`'s workload and policy —   *)
 (* pending requests that survive rounds, capacity that is released, arrival *)
-(* order, one reservation head — and adds the three things M7 turns on:     *)
+(* order, one reservation head — and adds what reclamation needs:           *)
 (*                                                                         *)
 (*   1. A ROLE that one process holds across a round, so a round is TWO     *)
 (*      steps and a process can die BETWEEN them while a reservation stands.*)
@@ -27,16 +27,16 @@
 (* ===================================================================== *)
 (*                                                                         *)
 (* The EPOCH, the commit CAS, the raise pass, the per-slot serialisation and*)
-(* the publication step are MV2's (`shm_lease_combine.tla`), which explores *)
-(* them with death at every program counter over 1.3M states. Re-modelling  *)
-(* them here would multiply that graph by this module's fairness-checked    *)
-(* temporal properties for no new information. What MV2 PROVES is that a    *)
-(* round linearises at its commit CAS and that a half-applied round is      *)
-(* discarded intact by the next acquisition; this module takes that as its  *)
-(* abstraction — `RoundStart` proposes, `RoundCommit` applies atomically,   *)
-(* and `StealRole` discards a proposal wholesale — and asks the question    *)
-(* MV2 cannot: what happens to the RESERVATION and to the CAPACITY while    *)
-(* that is going on.                                                       *)
+(* the publication step are the combiner model's (`shm_lease_combine.tla`), *)
+(* which explores them with death at every program counter over 1.3M        *)
+(* states. Re-modelling them here would multiply that graph by this         *)
+(* module's fairness-checked temporal properties for no new information.    *)
+(* What that model PROVES is that a round linearises at its commit CAS and  *)
+(* that a half-applied round is discarded intact by the next acquisition;   *)
+(* this module takes that as its abstraction — `RoundStart` proposes,       *)
+(* `RoundCommit` applies atomically, and `StealRole` discards a proposal    *)
+(* wholesale — and asks the question that model cannot: what happens to the *)
+(* RESERVATION and to the CAPACITY while that is going on.                  *)
 (*                                                                         *)
 (* THE ONE THING THAT IS NEW IN KIND: `using` is a GHOST recording what each*)
 (* process is REALLY consuming, as opposed to `held`, which is what the     *)
@@ -57,11 +57,11 @@ CONSTANTS
     Capacity,      \* the machine budget
     MaxHold,       \* how many grants a small claimer may hold at once
     SlotSeq,       \* every process in SLOT order
-    Reserve,       \* M6 rule 2: one reservation head per round
-    ArrivalOrder,  \* M6 rule 1: the scan runs oldest-first
-    Steal,         \* M5 constraint 4: a dead role holder is stolen from
-    Reclaim,       \* M7: a dead process's grant is given back
-    ReclaimLive,   \* M7 MUTATION: reclamation fires on a LIVE holder too
+    Reserve,       \* policy rule 2: one reservation head per round
+    ArrivalOrder,  \* policy rule 1: the scan runs oldest-first
+    Steal,         \* steal constraint: a dead role holder is stolen from
+    Reclaim,       \* reclamation: a dead process's grant is given back
+    ReclaimLive,   \* reclamation MUTATION: reclamation fires on a LIVE holder too
     MaxDeaths,     \* bound on the number of deaths, so the graph is finite
     NoProc         \* a value outside `Procs`: "no owner" and "no reservation
                    \* head" are the same kind of thing -- the absence of a
@@ -171,9 +171,10 @@ RoundStart(p) ==
     /\ blocked' = (blocked \/ CostsSomebody)
     /\ UNCHANGED <<held, using, pend, queue, lPublished, alive, deaths, reaped>>
 
-\* THE LINEARISATION POINT, which MV2 proves is one CAS on one word. Note the
-\* grant lands in `held` for a DEAD process too — the arbiter does not know — and
-\* `using` does not follow, because a corpse consumes nothing.
+\* THE LINEARISATION POINT, which the combiner model proves is one CAS on one
+\* word. Note the grant lands in `held` for a DEAD process too — the arbiter
+\* does not know — and `using` does not follow, because a corpse consumes
+\* nothing.
 RoundCommit(p) ==
     /\ role = p
     /\ p \in alive
@@ -193,8 +194,8 @@ RoundCommit(p) ==
 \* for anything, so allowing it to die would make the property unachievable for an
 \* uninteresting reason. The deaths that matter here are the ones that hold
 \* capacity and the role while somebody else is waiting, and a small claimer holds
-\* both. The large claimant dying is MV2's case (any process may die there) and it
-\* is checked over 1.3M states.
+\* both. The large claimant dying is the combiner model's case (any process may
+\* die there) and it is checked over 1.3M states.
 \*
 \* The role, if held, STAYS HELD — that is the whole problem — and the
 \* proposal stays proposed. `using` goes to zero because the OS really does take
@@ -210,10 +211,11 @@ Die(p) ==
     /\ UNCHANGED <<held, pend, queue, lPublished, blocked, role, prop,
                    roundHead, reaped>>
 
-\* M5 CONSTRAINT 4, abstracted: a role held by a process that is demonstrably
-\* gone is taken back and its proposal DISCARDED. MV2 proves the discard is
-\* sound (the epoch fence invalidates every CAS the corpse could still make);
-\* here it is one step, and switching it off is a required-to-fail control.
+\* THE ARBITER'S STEAL CONSTRAINT, abstracted: a role held by a process that is
+\* demonstrably gone is taken back and its proposal DISCARDED. The combiner
+\* model proves the discard is sound (the epoch fence invalidates every CAS the
+\* corpse could still make); here it is one step, and switching it off is a
+\* required-to-fail control.
 StealRole ==
     /\ Steal
     /\ role # NoProc
@@ -225,10 +227,10 @@ StealRole ==
     /\ UNCHANGED <<held, using, pend, queue, lPublished, blocked, alive,
                    deaths, reaped>>
 
-\* M7: THE REAPER. The anchor says this process is gone, so its ledger entry is
-\* handed back and its pending request withdrawn. Note both halves are needed:
-\* the grant is the CAPACITY and the pending request is the admission ORDER — a
-\* corpse at the head of the queue holds capacity idle for nobody.
+\* RECLAMATION: THE REAPER. The anchor says this process is gone, so its ledger
+\* entry is handed back and its pending request withdrawn. Note both halves are
+\* needed: the grant is the CAPACITY and the pending request is the admission
+\* ORDER — a corpse at the head of the queue holds capacity idle for nobody.
 ReclaimDead(p) ==
     /\ Reclaim
     /\ p \notin alive
@@ -330,10 +332,10 @@ TypeOK ==
     /\ reaped \in BOOLEAN
     /\ \A p \in Procs : held[p] <= MaxHoldOf(p)
 
-\* SM-6's precondition, on the LEDGER: whatever the arbiter believes is out never
-\* exceeds the machine. This holds under every mutation here, including the ones
-\* that leak and the one that reclaims a live holder — which is exactly why it is
-\* not sufficient on its own and why `using` exists.
+\* NO LEAKED CAPACITY's precondition, on the LEDGER: whatever the arbiter
+\* believes is out never exceeds the machine. This holds under every mutation
+\* here, including the ones that leak and the one that reclaims a live holder —
+\* which is exactly why it is not sufficient on its own and why `using` exists.
 NoOvercommitLedger == HeldTotal <= Capacity
 
 \* THE REAL ONE. What is actually being consumed never exceeds the machine.
@@ -358,14 +360,16 @@ QueueIsPending ==
 RoleCoherent == (role = NoProc) => (prop = {} /\ roundHead = NoProc)
 
 (***************************************************************************)
-(* LIVENESS — the properties M7 exists to establish.                        *)
+(* LIVENESS — the properties reclamation exists to establish.              *)
 (***************************************************************************)
 
-\* SM-4 STILL HOLDS WITH DEATHS IN THE PICTURE. Violated by `Steal = FALSE` (a
+\* EVENTUAL ADMISSION OF THE LARGE CLAIM STILL HOLDS WITH DEATHS IN THE PICTURE.
+\* Violated by `Steal = FALSE` (a
 \* combiner that died mid-round while a reservation stood wedges admission for
 \* everybody) and by `Reclaim = FALSE` (a dead claimer's capacity is withheld
-\* forever, so the large claim never fits). Those are SM-5 and SM-6 respectively,
-\* each observed through the property they destroy.
+\* forever, so the large claim never fits). Those are crash recoverability and
+\* no-leaked-capacity respectively, each observed through the property they
+\* destroy.
 LargeAdmitted == <>(held[Large] > 0)
 
 \* ...AND THE CURE IS NOT PERMANENT UNDERUTILIZATION.
@@ -373,7 +377,8 @@ SmallsKeepGoing == []<>(\E p \in Smalls : held[p] > 0)
 
 \* NO PERMANENTLY LEAKED CAPACITY, as a temporal property rather than as a
 \* snapshot: it is always the case that eventually the ledger agrees with reality.
-\* This is SM-6 stated at its most direct, and `Reclaim = FALSE` violates it.
+\* This is no-leaked-capacity stated at its most direct, and `Reclaim = FALSE`
+\* violates it.
 NoLeakedCapacity == []<>(HeldTotal = UsingTotal)
 
 (***************************************************************************)
@@ -382,9 +387,10 @@ NoLeakedCapacity == []<>(HeldTotal = UsingTotal)
 (* it.                                                                      *)
 (***************************************************************************)
 
-\* THE ONE M6 SAID NEITHER MODEL COULD SEE: a combiner dead in the middle of its
-\* round, while that round's scan had named a RESERVATION HEAD. If this invariant
-\* holds, the configuration never reached the state this module was built for.
+\* THE ONE THE ANTI-STARVATION WORK SAID NEITHER MODEL COULD SEE: a combiner
+\* dead in the middle of its round, while that round's scan had named a
+\* RESERVATION HEAD. If this invariant holds, the configuration never reached
+\* the state this module was built for.
 NoDeadCombinerWithHead ==
     ~(role # NoProc /\ role \notin alive /\ roundHead # NoProc)
 

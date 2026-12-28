@@ -7,9 +7,9 @@ AArch64 seqlock-recheck-vs-payload-aarch64-RELAXED-control
  *
  * RESULT (herd7 7.58, 2026-08-24): **ALLOWED / "Sometimes"**.
  *
- * THIS IS THE ONE MV3 SINGLES OUT. A seqlock reader whose publish side is
- * perfectly fenced still returns torn data on ARMv8 if its own second counter
- * load is not ordered after the payload reads -- and on x86-TSO
+ * THIS IS THE ONE THE SEQLOCK MODEL SINGLES OUT. A seqlock reader whose publish
+ * side is perfectly fenced still returns torn data on ARMv8 if its own second
+ * counter load is not ordered after the payload reads -- and on x86-TSO
  * (`-x86-RELAXED-control`) the same code is FORBIDDEN from doing so, so no
  * amount of testing on a development laptop will show it.
  *)

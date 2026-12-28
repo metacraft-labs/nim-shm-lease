@@ -7,8 +7,9 @@
 ## anchor whose consumer is shown dead may be taken over. The claim and the
 ## takeover are atomic among claimants, and a claimant caught between winning the
 ## claim and publishing its anchor is judged by its own identity, never by the
-## previous consumer's fields (`RunQuota-Shared-Memory-Structures.md` §"The
-## Observation Ring", "One consumer at a time, enforced at registration").
+## previous consumer's fields. One consumer at a time is enforced at
+## registration, not left to the callers' good behaviour.
+
 ##
 ## The first case was recorded as a strict expected failure while
 ## `registerConsumer` stored the caller's anchor unconditionally; it is now a

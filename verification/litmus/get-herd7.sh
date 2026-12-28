@@ -3,7 +3,7 @@
 #
 # WHY THIS EXISTS. On aarch64-darwin, nixpkgs has no herdtools7 under any
 # attribute -- `herdtools7`, `herdtools`, `herd7`, `litmus7`, `diy` and
-# `ocamlPackages.herdtools7` all fail to resolve. MV1's tooling note gave two
+# `ocamlPackages.herdtools7` all fail to resolve. There were two known
 # routes and said the opam one was worth 30 minutes; it worked, in about that,
 # and this script is the recipe so nobody has to re-derive it.
 #

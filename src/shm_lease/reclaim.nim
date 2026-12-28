@@ -1,26 +1,28 @@
-## `nim-shm-lease` **M7** — RECLAMATION: giving back the capacity a dead client
+## `nim-shm-lease` — RECLAMATION: giving back the capacity a dead client
 ## is still holding.
 ##
 ## Reclaiming the reservations of dead clients is the cost that remains whatever
 ## the admission algorithm. A slot's owner is anchored by boot id, pid and
 ## process start time, so a dead or reused pid is told apart from a live owner.
-## The M7 gate lives in `tests/test_shm_lease_kill_injection.nim` and
+## The kill-injection and reclamation gate lives in
+## `tests/test_shm_lease_kill_injection.nim` and
 ## `tests/test_shm_lease_reclaim.nim`.
 ##
 ## ===========================================================================
-## WHY THIS IS A SEPARATE INVARIANT FROM CRASH RECOVERY (SM-5 vs SM-6)
+## WHY THIS IS A SEPARATE INVARIANT FROM CRASH RECOVERY
 ## ===========================================================================
 ##
-## SM-5 says a death never deadlocks admission and never corrupts the structure.
-## The arbiter already satisfies it: the epoch fence discards a half-applied
-## round, the steal detector recovers the role, and `publishEffective` republishes
-## a committed-but-unpublished answer. **None of that gives the capacity back.**
+## Crash recoverability says a death never deadlocks admission and never
+## corrupts the structure. The arbiter already satisfies it: the epoch fence
+## discards a half-applied round, the steal detector recovers the role, and
+## `publishEffective` republishes a committed-but-unpublished answer. **None of
+## that gives the capacity back.**
 ##
 ## A dead client's grant is still an EFFECTIVE ledger entry, so `heldVec` still
 ## counts it, so `capacity - held` is permanently smaller for every subsequent
-## action. That is SM-6, and the transport spec is explicit about why it is graver
-## than a lost observation: "a leaked memory reservation is not a lost statistic —
-## it withholds capacity from every subsequent action until reclaimed". Admission
+## action. That is the separate rule of no leaked capacity, and it is graver than
+## a lost observation: a leaked memory reservation is not a lost statistic — it
+## withholds capacity from every subsequent action until reclaimed. Admission
 ## stays CORRECT (nothing is overcommitted) and becomes progressively USELESS.
 ##
 ## ===========================================================================
@@ -29,7 +31,7 @@
 ##
 ## The obvious reading of "every reservation carries owner identity" is that a
 ## reservation needs a NEW shared record with a pid in it. It does not, and the
-## reason is a property M5 already established for a different purpose:
+## reason is a property the arbiter already established for a different purpose:
 ##
 ##   * a grant lives in ONE slot's ledger entry, and its amount is that slot's
 ##     `want`;
@@ -40,12 +42,14 @@
 ##     `registerSlot`, and the segment carries the boot id.
 ##
 ## So the slot's anchor IS the reservation's anchor, exactly and unambiguously.
-## What M7 adds is the READER: a pass that consults it and acts. The fields landed
-## in M2 precisely so this would not be a retrofit ("it MUST be designed in from
-## the start; it cannot be retrofitted onto a structure whose operations are not
-## individually recoverable").
+## What this module adds is the READER: a pass that consults it and acts. The
+## fields landed with the first segment format precisely so this would not be a
+## retrofit: crash safety has to be designed in from the start, because it cannot
+## be retrofitted onto a structure whose operations are not individually
+## recoverable.
 ##
-## **WHAT IS NOT COVERED, AND IT IS A REAL GAP.** M2's `claimWords` path takes
+## **WHAT IS NOT COVERED, AND IT IS A REAL GAP.** The packed-budget `claimWords`
+## path takes
 ## capacity by CASing the packed budget word down and hands the caller a
 ## PROCESS-LOCAL `Reservation` handle. There is no shared record of who holds it,
 ## so a client killed there leaks capacity irrecoverably. That is not fixed here
@@ -132,13 +136,13 @@
 ##      entry can never be raised back into a live grant, and the amount is the
 ##      immutable `want`. **The capacity is back the instant this CAS lands** —
 ##      everything after it is tidying.
-##   2. Bump the RECLAMATION EPOCH (`LhOffReserved1`, the word M2 reserved for
-##      exactly this) — a monotone change counter, so "has anything been reclaimed
-##      since I last looked" is decidable by a reader that never saw the pass. It
-##      is bumped BEFORE the slot is cleared, so a reclaimer that dies mid-slot
-##      makes the next pass count that slot twice rather than not at all; for a
-##      change counter over-counting costs a re-read and under-counting costs a
-##      stale view.
+##   2. Bump the RECLAMATION EPOCH (`LhOffReserved1`, the header word reserved
+##      for exactly this from the first segment format) — a monotone change
+##      counter, so "has anything been reclaimed since I last looked" is
+##      decidable by a reader that never saw the pass. It is bumped BEFORE the
+##      slot is cleared, so a reclaimer that dies mid-slot makes the next pass
+##      count that slot twice rather than not at all; for a change counter
+##      over-counting costs a re-read and under-counting costs a stale view.
 ##   3. Clear the slot's payload words (want, ticket, outcome, anchor, wait word).
 ##   4. RELEASE-store the state to `rqFree`, which is what makes the slot
 ##      re-registerable. It is last, so a slot is never observed free with a stale
@@ -161,10 +165,12 @@
 ## ===========================================================================
 ##
 ## A dead client that held the COMBINER ROLE is recovered by the steal detector,
-## which is modelled (MV2), fenced by the epoch, and already proven by M5. This
+## which is modelled (the combiner model in `verification/`), fenced by the
+## epoch, and already proven by the arbiter's gate. This
 ## module does not write the role word at all, and that is a decision rather than
 ## an omission: a second writer of the role word that is not part of the
-## acquire/commit CAS discipline is precisely the shape MV2's Finding 4 rules out
+## acquire/commit CAS discipline is precisely the shape the combiner model's
+## Finding 4 (`verification/README.md`) rules out
 ## ("what must not exist is a design in which the role moves in one word and the
 ## commit lands in another"). Reclaiming the dead holder's SLOT is safe and is what
 ## this module does; the role it may still nominally own is then owned by a slot
@@ -184,7 +190,7 @@ type
     ## one site. The shipping path passes `{}`.
     rmIgnoreStartTime  ## judge the anchor on boot + pid ONLY. Under pid reuse a
                        ## dead owner then reads as `avLive` and its reservation is
-                       ## NEVER reclaimed — SM-6 fails as a LEAK.
+                       ## NEVER reclaimed — capacity LEAKS.
     rmTimeoutOnly      ## drop the anchor check; reclaim on the grace alone. A live
                        ## client holding a grant does not touch its words while it
                        ## works, so this reclaims a LIVE holder — the mirror-image
@@ -348,9 +354,10 @@ when arbiterSupported:
 
   proc reclaimEpoch*(v: ArbiterView): uint64 {.inline.} =
     ## The monotone count of slots this segment has had reclaimed, in
-    ## `LhOffReserved1` — the header word M2 reserved with the note "M7:
-    ## reclamation epoch". A reader that never observed a pass can still decide
-    ## "has anything been reclaimed since I last looked" by comparing this.
+    ## `LhOffReserved1` — the header word the first segment format reserved with
+    ## the note "reclamation epoch". A reader that never observed a pass can
+    ## still decide "has anything been reclaimed since I last looked" by
+    ## comparing this.
     if not v.available or v.reclaimOff <= 0: return 0
     loadU64Acquire(v.base, v.reclaimOff)
 
@@ -508,7 +515,7 @@ when arbiterSupported:
         inc rc.stats.grantsReclaimed
         freedAny = true
 
-      # 2. RECORD IT, in the header word M2 reserved for exactly this, BEFORE the
+      # 2. RECORD IT, in the header word reserved for exactly this, BEFORE the
       # slot is cleared rather than after. The order matters for a reclaimer that
       # dies mid-slot: bumping first can make the next pass count the same slot
       # twice, bumping last can make a reclamation go unrecorded. This word is a

@@ -1,7 +1,7 @@
 ------------------------ MODULE shm_lease_reclaim_MC ------------------------
 (***************************************************************************)
-(* M7's RESERVATION + COMBINE + DEATH + RECLAMATION model: finite instance  *)
-(* for TLC.                                                                *)
+(* THE RESERVATION + COMBINE + DEATH + RECLAMATION model: finite instance   *)
+(* for TLC.                                                                 *)
 (*                                                                         *)
 (* THE SAME ARITHMETIC AS `shm_lease_admit_MC`, deliberately, so the two    *)
 (* models are comparable and a difference in outcome is a difference in the *)

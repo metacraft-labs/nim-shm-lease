@@ -9,15 +9,15 @@
 ## In a normal build the hook is a **compile-time no-op**: the call folds away, so
 ## the claim path stays "one load, one compare, one CAS" with nothing added. Under
 ## `-d:shmLeaseScheduleHooks` a test installs a callback that pauses / coordinates
-## at a chosen point, which is how the campaign's later milestones drive a specific
-## interleaving deterministically instead of chasing it as a flake
-## (milestones M5 and M7 both require this, and the design makes deterministic
-## interleaving tests at every CAS, publish and role-transfer site a condition
-## of adoption).
+## at a chosen point, which is how the arbiter's and the reclaimer's tests drive
+## a specific interleaving deterministically instead of chasing it as a flake
+## (both need this, and this library is not considered adoptable without
+## deterministic interleaving tests at every CAS, publish and role-transfer
+## site).
 ##
 ## The hook is a plain thread-local proc pointer, so it works for the in-process
 ## thread harness. It deliberately does NOT reach across a process boundary —
-## cross-process interleaving is driven by the kill/delay-injection harness (M7),
+## cross-process interleaving is driven by the kill/delay-injection harness,
 ## not by this callback.
 
 type
@@ -37,10 +37,10 @@ type
     slpBeforeSegmentRename  ## temp segment complete; about to rename it into its
                             ## FINAL name (the publish-before-write boundary)
     slpAfterSegmentRename   ## the segment is now discoverable under its final name
-    # --- M3: the futex-class blocking wrapper (`shm_lease/waitword`) ----------
+    # --- the futex-class blocking wrapper (`shm_lease/waitword`) -------------
     #
-    # The design spec lists "deterministic interleaving tests at every CAS,
-    # publish, and role-transfer site" as a condition of adoption, and the wait
+    # Deterministic interleaving tests at every CAS, publish, and role-transfer
+    # site are a condition of adopting this library, and the wait
     # path adds three race sites the budget CAS does not have: the LOST-WAKEUP
     # window between a waiter registering and re-checking, the park itself, and
     # the waker's decision to skip the syscall because the word records no waiter.
@@ -53,10 +53,10 @@ type
     slpBeforeWakePublish    ## about to release-store the new wait-word value
     slpBeforeWakeSyscall    ## waiters observed non-zero; about to enter the kernel
     slpAfterWakeSyscall     ## the wake syscall returned
-    # --- M4: the observation ring (`shm_lease/obsring`) -----------------------
+    # --- the observation ring (`shm_lease/obsring`) ---------------------------
     #
     # The ring's ticket CAS and release-store publish live in `nim-shm-queue`'s
-    # Layer 1 and carry that library's own seams; what M4 adds on top is the
+    # Layer 1 and carry that library's own seams; what the ring adds on top is the
     # SIGNALLING DECISION and the consumer's decision to sleep, and those are
     # exactly where a lost wakeup would live. Each gets a named seam so the
     # publish-versus-park window can be driven deterministically instead of chased
@@ -71,11 +71,12 @@ type
     slpBeforeObsConsumerPark ## the consumer has registered, re-checked the ring AND
                             ## the value, and is about to sleep. Pausing here is
                             ## what lets a test publish into the pre-park window
-    # --- M5: the flat-combining arbiter (`shm_lease/arbiter`) ----------------
+    # --- the flat-combining arbiter (`shm_lease/arbiter`) --------------------
     #
-    # The design spec's condition of adoption names "every CAS, publish, AND
-    # ROLE-TRANSFER site", and the role transfer is the one the earlier
-    # milestones had nothing to intercept. MV2's model says why each of these is
+    # The condition of adoption names every CAS, publish, AND ROLE-TRANSFER
+    # site, and the role transfer is the one the claim path and the wait word
+    # had nothing to intercept. The combiner model in `verification/` says why
+    # each of these is
     # a race site rather than a step: the acquisition CAS is what FENCES the
     # previous owner (every acquisition, clean or stolen, bumps the epoch), and
     # the commit CAS is the round's LINEARISATION POINT — a combiner descheduled
@@ -94,7 +95,7 @@ type
     slpBeforeGrantPublish   ## outcome payload stored; about to CAS the waiter's
                             ## value word to the combine epoch
     slpBeforeRoleRelease    ## about to CAS the role word back to unowned
-    # --- M7: reclamation (`shm_lease/reclaim`) --------------------------------
+    # --- reclamation (`shm_lease/reclaim`) ------------------------------------
     #
     # The reaper has two mutating sites and each is a place a death leaves a
     # DIFFERENT half-state, which is why they are two seams rather than one:

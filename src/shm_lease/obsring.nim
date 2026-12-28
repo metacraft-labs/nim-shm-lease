@@ -1,4 +1,4 @@
-## `nim-shm-lease` **M4** — the OBSERVATION RING: a bounded multi-producer /
+## `nim-shm-lease` — the OBSERVATION RING: a bounded multi-producer /
 ## single-consumer channel carrying execution observations from clients to the
 ## RunQuota daemon, in its **own segment**, with **counted** drops and a consumer
 ## that **never polls**.
@@ -10,14 +10,14 @@
 ##   * bounded, with counted drops, and a consumer that waits without spinning;
 ##   * every drop is visible, so a reader can tell how complete the captured
 ##     observations are;
-##   * milestone M4, whose gate lives in
+##   * the observation ring's acceptance gate, which lives in
 ##     `tests/test_shm_lease_obs_multiprocess.nim`.
 ##
 ## WHY A RING AND NOT A SET. `nim-shm-gset` dedups at the source, which is right
 ## for path probes and FATAL for events: two executions of the same test are two
-## facts, not one. The ring preserves multiplicity. That argument is the transport
-## spec's; it is restated here only because it is the reason this module exists at
-## all rather than a reuse of the sibling library.
+## facts, not one. The ring preserves multiplicity, and every observation
+## transport must. That is stated here because it is the reason this module exists
+## at all rather than a reuse of the sibling library.
 ##
 ## WHAT IT RIDES. The coordination protocol is NOT reimplemented here: the
 ## ticket-CAS reservation, the release-store publish, the single-consumer drain and
@@ -37,7 +37,7 @@
 ## THE FIVE RULES THIS MODULE EXISTS TO ENFORCE
 ## ------------------------------------------------------------------------------
 ##
-## **1. Publishing never blocks, never fsyncs, never fails an execution (OS-1).**
+## **1. Publishing never blocks, never fsyncs, never fails an execution.**
 ## `publish` is a ticket CAS, a `memcpy` and a release store. On a full ring it does
 ## NOT wait for a slot: it bumps the ring's atomic drop counter and returns
 ## `oprDropped`. Losing an observation is always preferable to perturbing the work
@@ -49,15 +49,15 @@
 ## no handle to wait on. A producer never learns that its observation was accepted
 ## by the daemon; it learns only whether the ring took the bytes.
 ##
-## **3. Drops are counted AND surfaced (OS-2).** `droppedCount` is the ring's
+## **3. Drops are counted AND surfaced.** `droppedCount` is the ring's
 ## kernel-of-the-matter number and `windowCompleteness` turns it into a verdict:
 ## a window across which the drop counter moved is `ccTruncated` and MUST NOT be
 ## presented as complete. A thinned sample presented as complete is worse than no
 ## data, because it reads as authoritative.
 ##
-## **4. The consumer never polls.** An idle consumer blocks on the wait word (M3's
-## primitive, `shm_lease/waitword`). A quiet ring therefore costs ZERO consumer
-## wakeups and zero CPU — see `awaitRecord`.
+## **4. The consumer never polls.** An idle consumer blocks on the wait word (the
+## cross-process wait primitive, `shm_lease/waitword`). A quiet ring therefore costs
+## ZERO consumer wakeups and zero CPU — see `awaitRecord`.
 ##
 ## **5. Producers signal only on the empty-to-non-empty transition.** Signalling on
 ## every append would reinstate the per-observation syscall this whole design exists
@@ -91,8 +91,8 @@
 ## own redundant syscall: measured at ELEVEN signals for a single transition under a
 ## 5000-append burst before the token existed, and exactly one after.
 ##
-## That leaves exactly one race, and it is closed the same way M3's is — by a
-## SEQ-CST STORE/LOAD PAIR (a Dekker pattern) on both sides, with an explicit
+## That leaves exactly one race, and it is closed the same way the wait word's is —
+## by a SEQ-CST STORE/LOAD PAIR (a Dekker pattern) on both sides, with an explicit
 ## seq-cst fence rather than relying on the ordering that a particular CAS mapping
 ## happens to give:
 ##
@@ -113,13 +113,13 @@
 ## word's cache line, which is a line away from the ring's `tail`).
 ##
 ## ------------------------------------------------------------------------------
-## THE SEGMENT — offsets only, position independent (SM-7)
+## THE SEGMENT — offsets only, position independent
 ## ------------------------------------------------------------------------------
 ##
-## Its OWN segment, format version 1. M3 established that pattern for the wait
-## segment and the structures spec generalises it: a ring-format change must not be
-## able to destabilise admission, so the observation ring shares no bytes with the
-## lease segment and its format version moves independently.
+## Its OWN segment, format version 1. The wait word established that pattern for the
+## wait segment and the design applies it to every structure: a ring-format change
+## must not be able to destabilise admission, so the observation ring shares no
+## bytes with the lease segment and its format version moves independently.
 ##
 ##   | offset | size | contents                                                  |
 ##   |--------|------|-----------------------------------------------------------|
@@ -128,10 +128,11 @@
 ##   | 192    | ...  | the embedded `shm_queue` ring: header then `capacity` slots|
 ##
 ## Nothing in the segment is an address, so every process may map it at a different
-## virtual base and the wake still lands (M3's inode+offset keying rule). The total
-## size is rounded to the HOST page size via `sysconf(_SC_PAGESIZE)` — never 4096,
-## which is 16 KiB on Apple Silicon and is the hazard that bit M2 and is carried
-## forward through M3's and M4's `:notes:`.
+## virtual base and the wake still lands (the wait word's inode+offset keying
+## rule). The total size is rounded to the HOST page size via
+## `sysconf(_SC_PAGESIZE)` — never 4096, which is 16 KiB on Apple Silicon and is the
+## hazard that bit the packed-budget segment and is carried forward as a known
+## hazard through the wait word and this ring.
 ##
 ## ------------------------------------------------------------------------------
 ## NO DAEMON ATTACHED
@@ -142,7 +143,7 @@
 ## client simply fills the ring and then drops, and every drop is counted. A client
 ## that wants the standalone-mode fallback (append to the local store directly) asks
 ## `consumerVerdict` / `consumerAttached` OUT OF BAND, at whatever cadence it likes.
-## A missing daemon is never an error and never fails a run (OS-4).
+## A missing daemon is never an error and never fails a run.
 
 # `hooks` and `waitword` are imported INSIDE the supported branch rather than here,
 # so the portable arm carries no unused import — `just lint`'s `nim check
@@ -205,10 +206,11 @@ const
     ## The start-time bits the consumer-pid word carries (shifted left by 32).
 
   ObsWaitOff* = 128
-    ## The consumer's wait word (`u32 value` + `u32 waiters`, M3's layout), on its
-    ## OWN 64-byte line. Producers read the idle token below on every append and CAS
-    ## `tail` on every append; putting the two in one line would make the signalling
-    ## check contend with the reservation it is supposed to be free of.
+    ## The consumer's wait word (`u32 value` + `u32 waiters`, the wait word's
+    ## layout), on its OWN 64-byte line. Producers read the idle token below on
+    ## every append and CAS `tail` on every append; putting the two in one line
+    ## would make the signalling check contend with the reservation it is supposed
+    ## to be free of.
   ObsOffIdle* = ObsWaitOff + 8
     ## u32 IDLE TOKEN. 1 means "the consumer has observed the ring empty and is
     ## parking"; a producer CASes it 1 -> 0 to CLAIM the empty-to-non-empty
@@ -221,8 +223,8 @@ const
 
   # --- the optional record TAG ----------------------------------------------
   #
-  # "Extension payloads ride the same ring, tagged with `extension_id` and
-  # `schema_version`, OPAQUE TO THE TRANSPORT" (transport spec). Opaque is the
+  # Extension payloads ride the same ring, tagged with `extension_id` and
+  # `schema_version`, and the tag is OPAQUE TO THE TRANSPORT. Opaque is the
   # operative word: the ring neither reads nor validates the tag. These helpers
   # exist so the two clients agree on where the tag lives without the ring
   # acquiring an opinion about what follows it.
@@ -234,7 +236,8 @@ const
 type
   ObsPublishResult* = enum
     ## What one append did. NONE of these is a failure of the execution being
-    ## observed; a caller that treats any of them as fatal has violated OS-1.
+    ## observed; a caller that treats any of them as fatal has violated the rule
+    ## that publishing never fails an execution.
     oprPublished    ## appended, and signalled iff the consumer was idle
     oprDropped      ## the record was not kept and the drop counter moved: the
                     ## ring was full (SIGNALLED drop), or its tickets are used up
@@ -268,8 +271,9 @@ type
     owrUnavailable  ## no wait primitive here, or no segment attached
 
   CaptureCompleteness* = enum
-    ## OS-2 in one type. A window is complete only if the drop counter did not move
-    ## across it; anything else is `ccTruncated` and MUST be recorded as such.
+    ## "Drops are counted and surfaced", in one type. A window is complete only if
+    ## the drop counter did not move across it; anything else is `ccTruncated` and
+    ## MUST be recorded as such.
     ccComplete
     ccTruncated
 
@@ -279,9 +283,9 @@ type
     kind*: uint16
 
   DrainStallVerdict* = enum
-    ## **M7.** Whether the in-order drain is moving, and if not, whether it has
-    ## been stopped long enough to say so. See the detector below the accounting
-    ## section for what this can and cannot be acted on.
+    ## **Crash safety.** Whether the in-order drain is moving, and if not, whether
+    ## it has been stopped long enough to say so. See the detector below the
+    ## accounting section for what this can and cannot be acted on.
     dsFlowing        ## nothing pending, or the head slot is published and
                      ## drainable right now
     dsPendingFresh   ## the head slot is unpublished but the drain moved recently
@@ -444,10 +448,10 @@ when obsRingSupported:
 
   proc mapFd(fd: cint; size: int; wantBase: pointer): ShmBase =
     ## `MAP_FIXED` when `wantBase` is non-nil. A first-class API for the same reason
-    ## it is one in M2 and M3: "correct at a different virtual base in every
-    ## process" is only PROVABLE if the test can choose the bases, and two forked
-    ## children both calling `mmap(nil, ...)` would very likely land at the same
-    ## address and prove nothing.
+    ## it is one for the lease and wait segments: correct at a different virtual
+    ## base in every process is only PROVABLE if the test can choose the bases, and
+    ## two forked children both calling `mmap(nil, ...)` would very likely land at
+    ## the same address and prove nothing.
     if wantBase != nil:
       let pf = mmap(wantBase, size, PROT_READ or PROT_WRITE,
         MAP_SHARED or MAP_FIXED, fd, 0)
@@ -477,7 +481,7 @@ when obsRingSupported:
   proc createObsRing*(path: string; capacity, maxRecordLen: int): ObsRing =
     ## OWNER (daemon) side: create + map a fresh segment.
     ##
-    ## PUBLISH-BEFORE-WRITE, the convention every segment in this campaign obeys:
+    ## PUBLISH-BEFORE-WRITE, the convention every segment in this design obeys:
     ## the segment is built under a unique temp name, every field is written, the
     ## magic is release-stored LAST, and only then is it `rename`d into place. A
     ## reader that observes the magic has, by that release, observed everything
@@ -619,9 +623,9 @@ when obsRingSupported:
   proc droppedCount*(r: ObsRing): uint64 {.inline.} =
     ## SIGNALLED ring-full drops, from `nim-shm-queue`'s atomic counter, plus the
     ## malformed records `drainOne` retired and the appends `publish` lost to an
-    ## exhausted ring (`prExhausted`). This is the number OS-2 is about: it
-    ## is what makes a truncated window admit to being truncated instead of
-    ## presenting as complete.
+    ## exhausted ring (`prExhausted`). This is the number the rule "drops are
+    ## counted and surfaced" is about: it is what makes a truncated window admit to
+    ## being truncated instead of presenting as complete.
     if not r.available: return 0
     loadU64Acquire(r.base, ObsRingOff + RingOffDropped)
 
@@ -649,30 +653,30 @@ when obsRingSupported:
 
   proc windowCompleteness*(r: ObsRing; dropsAtWindowStart: uint64;
       drainStalled: bool = false): CaptureCompleteness =
-    ## OS-2, as a verdict rather than a number a caller may forget to look at. A
-    ## window across which the drop counter moved is TRUNCATED, and a truncated
-    ## window must never be recorded as complete: statistics over a silently
-    ## thinned sample are worse than absent statistics, because they read as
-    ## authoritative.
+    ## "Drops are counted and surfaced", as a verdict rather than a number a caller
+    ## may forget to look at. A window across which the drop counter moved is
+    ## TRUNCATED, and a truncated window must never be recorded as complete:
+    ## statistics over a silently thinned sample are worse than absent statistics,
+    ## because they read as authoritative.
     ##
-    ## **M7 adds the second way a window can be incomplete, and it is the one M4
-    ## left silent.** A producer killed between its ticket reservation and its
-    ## release-store publish leaves the in-order drain stopped at that ticket
-    ## (`drainStallVerdict` below). Every record behind it is then undeliverable,
-    ## and a window that contains one is truncated for a reason the DROP COUNTER
-    ## cannot see — nothing was dropped, the ring is not full, and the counter does
-    ## not move. Defaulted to `false` so every existing caller keeps its exact
-    ## previous meaning, and so the new fact has to be passed in deliberately by a
-    ## consumer that ran the detector.
+    ## **Crash safety adds the second way a window can be incomplete, and it is the
+    ## one the original ring left silent.** A producer killed between its ticket
+    ## reservation and its release-store publish leaves the in-order drain stopped
+    ## at that ticket (`drainStallVerdict` below). Every record behind it is then
+    ## undeliverable, and a window that contains one is truncated for a reason the
+    ## DROP COUNTER cannot see — nothing was dropped, the ring is not full, and the
+    ## counter does not move. Defaulted to `false` so every existing caller keeps
+    ## its exact previous meaning, and so the new fact has to be passed in
+    ## deliberately by a consumer that ran the detector.
     if not r.available: return ccTruncated   # unknown loss is not completeness
     if drainStalled: return ccTruncated
     if r.droppedCount() > dropsAtWindowStart: ccTruncated else: ccComplete
 
-  # --- M7: the STRANDED-TICKET detector --------------------------------------
+  # --- crash safety: the STRANDED-TICKET detector ---------------------------
   #
-  # THE DEBT THIS DISCHARGES, AND THE HALF IT CANNOT. The transport spec's
-  # kill-injection requirement is "producers killed mid-publish MUST NOT corrupt
-  # the ring or strand a partially written record", and M4 recorded it as UNMET
+  # THE DEBT THIS DISCHARGES, AND THE HALF IT CANNOT. The transport's kill-injection
+  # requirement is that a producer killed mid-publish neither corrupts the ring nor
+  # strands a partially written record, and the original ring recorded it as UNMET
   # with the mechanism spelled out: `nim-shm-queue`'s `drainBlob` returns `drEmpty`
   # without advancing `head` when `ready != head + 1`, so a producer killed between
   # its ticket CAS and its release-store leaves the drain stopped at that ticket
@@ -687,10 +691,10 @@ when obsRingSupported:
   # **THE NO-STRAND HALF IS DEFERRED, WITH NAMED REASONS, AND IT IS NOT AN
   # IMPOSSIBILITY.** Skipping the stuck ticket is safe if and only if the producer
   # that owns it can never write again, and a ticket's owner is not recorded
-  # anywhere: the reservation and the publication are both inside
-  # `nim-shm-queue`'s `pushBlob`, with no seam between them and no owner field in
-  # its slot layout. So AS BUILT this layer has the BOUNDED TIMEOUT half of the
-  # rule M5 established for the steal detector and NOT the anchor half — and M5's
+  # anywhere: the reservation and the publication are both inside `nim-shm-queue`'s
+  # `pushBlob`, with no seam between them and no owner field in its slot layout. So
+  # AS BUILT this layer has the BOUNDED TIMEOUT half of the rule the arbiter
+  # established for the steal detector and NOT the anchor half — and the arbiter's
   # finding is that the two halves buy different things. For reclamation the anchor
   # is the safety half, so having only the timeout means this detector may REPORT
   # and MUST NOT REPAIR: a slow producer and a dead one are indistinguishable from
@@ -716,9 +720,10 @@ when obsRingSupported:
   # copy of it in the organisation. A side table that must be kept in step with a
   # reservation the lease layer does not own would be a second, divergent half of
   # that protocol, maintained across a library boundary and correct only while the
-  # two agree. (2) SCOPE: changing `nim-shm-queue`'s slot format was out of M7's
-  # scope. The repair therefore belongs where the reservation already lives, and
-  # the transport spec states it as a requirement on that library.
+  # two agree. (2) SCOPE: changing `nim-shm-queue`'s slot format was out of the
+  # crash-safety work's scope. The repair therefore belongs where the reservation
+  # already lives: `nim-shm-queue` must be able to attribute a reserved but
+  # unpublished slot to its owner, so that a dead producer's slot can be skipped.
   #
   # What the detector therefore buys is the difference between a silent wedge and
   # a declared one: a stalled drain becomes `ccTruncated` instead of a window that
@@ -780,8 +785,8 @@ when obsRingSupported:
 
   # --- consumer identity (standalone-mode support) ---------------------------
 
-  # One consumer at a time (`RunQuota-Shared-Memory-Structures.md` §"The
-  # Observation Ring", "One consumer at a time, enforced at registration").
+  # One consumer at a time, and the rule is enforced at registration rather than
+  # left to the consumers' good behaviour.
   #
   # The consumer-pid word is the CLAIM WORD. A registration reads the anchor,
   # refuses while it names a live consumer, and otherwise CASes the word from the
@@ -843,9 +848,9 @@ when obsRingSupported:
       return anchorVerdict(boot, cur and ObsConsumerPidMask, start)
 
   proc registerConsumer*(r: ObsRing): ObsRegisterResult =
-    ## CLAIM the consumer anchor for this process, with the campaign's full anchor
-    ## (boot id + pid + process START TIME), so a producer asking whether a daemon
-    ## is attached cannot be fooled by pid reuse.
+    ## CLAIM the consumer anchor for this process, with the full anchor every
+    ## segment uses (boot id + pid + process START TIME), so a producer asking
+    ## whether a daemon is attached cannot be fooled by pid reuse.
     ##
     ## While the anchor names another live consumer (or one mid-claim) this
     ## REFUSES with `orrRefusedLive` and changes nothing: the drain is MPSC and a
@@ -889,7 +894,8 @@ when obsRingSupported:
       identityWord(me, processStartTime(int(me))), 0)
 
   proc consumerVerdict*(r: ObsRing): AnchorVerdict =
-    ## Which anchor check fired, rather than a boolean — the same reason M2 gives:
+    ## Which anchor check fired, rather than a boolean — the same reason the lease
+    ## segment gives:
     ## reclamation and diagnostics must be able to log WHY, and `avPidReused` is a
     ## different fact from `avOwnerGone`. A registration caught mid-claim is
     ## judged by the claimant's own pid and start-time bits.
@@ -918,11 +924,13 @@ when obsRingSupported:
 
   proc countExhausted(r: ObsRing): ObsPublishResult {.inline.} =
     ## The substrate refused the append because the ring's tickets are used up
-    ## (`prExhausted`, `Shm-Queue-Library.md` §1b "Counters never wrap"). The
+    ## (`prExhausted`: `nim-shm-queue`'s ticket counters never wrap, so a ring
+    ## whose tickets are spent refuses the append instead of reusing a ticket). The
     ## ring is unchanged and the substrate counted no drop, but the observation is
     ## lost all the same, so this layer adds it to the drop counter that
     ## `windowCompleteness` reads (the same counter `drainOne` charges a forged
-    ## record to). A window that lost a record must read `ccTruncated` (OS-2),
+    ## record to). A window that lost a record must read `ccTruncated` (drops are
+    ## counted and surfaced),
     ## whatever the reason it was lost. Producers add to the counter atomically,
     ## so this add is atomic too.
     discard addU64SeqCst(r.base, ObsRingOff + RingOffDropped, 1)
@@ -931,7 +939,7 @@ when obsRingSupported:
   proc publish*(r: ObsRing; rec: openArray[byte]): ObsPublishResult =
     ## THE HOT PATH. One ticket CAS, one `memcpy`, one release store, one seq-cst
     ## fence and one 32-bit load. No syscall, no fsync, no blocking, no reply, and
-    ## no way to fail the execution being observed (OS-1).
+    ## no way to fail the execution being observed.
     ##
     ## On a full ring this DROPS and the ring's atomic drop counter moves
     ## (`oprDropped`). It does not wait for a slot: the substrate offers a
@@ -962,8 +970,8 @@ when obsRingSupported:
 
   proc publishForcedSignal*(r: ObsRing; rec: openArray[byte]): ObsPublishResult =
     ## THE NEGATIVE CONTROL, exported for the gate and for nothing else: the naive
-    ## implementation that signals on EVERY append, which the transport spec names
-    ## explicitly as the thing that "would restore the syscall this design removes".
+    ## implementation that signals on EVERY append, which would restore the
+    ## per-observation syscall this design exists to remove.
     ##
     ## It exists so the "signal only on the empty-to-non-empty transition" claim is
     ## measured against something rather than asserted: under an identical workload
@@ -993,14 +1001,14 @@ when obsRingSupported:
     ## is the substrate's release-store publish protocol, and it is why "no torn
     ## records" is a property of the structure rather than of a checksum.
     ##
-    ## **The producers are untrusted** (transport spec, "The ring is an untrusted
-    ## channel"). A published record whose stored length exceeds `maxRecordLen`
-    ## is retired by the substrate without being copied; this layer then adds it
-    ## to the ring's drop counter and returns `odrMalformed`, so one producer's
-    ## forged length neither stalls the drain for every other producer nor lets
-    ## the window that lost it read as complete. Pass a buffer of at least
-    ## `maxRecordLen`: then `odrOverflowBuf` cannot happen, and no record can hold
-    ## the drain by its length.
+    ## **The producers are untrusted**: the ring is an untrusted channel, and the
+    ## consumer validates what it reads. A published record whose stored length
+    ## exceeds `maxRecordLen` is retired by the substrate without being copied; this
+    ## layer then adds it to the ring's drop counter and returns `odrMalformed`, so
+    ## one producer's forged length neither stalls the drain for every other
+    ## producer nor lets the window that lost it read as complete. Pass a buffer of
+    ## at least `maxRecordLen`: then `odrOverflowBuf` cannot happen, and no record
+    ## can hold the drain by its length.
     outLen = 0
     if not r.available: return odrEmpty
     case r.ring.tryDrainOne(outBuf, outLen)
@@ -1041,10 +1049,11 @@ when obsRingSupported:
     ## multi-second quiet window, and a polling implementation could not produce it.
     if not r.available: return owrUnavailable
     if not waitWordAvailable(): return owrUnavailable
-    # THE PREFAULT (M4's carried-forward hazard). On macOS a park on a page this
-    # process has not touched fails INSTANTLY with EFAULT, which reads as "the
-    # primitive does not work" rather than as a paging detail. This consumer reaches
-    # for `parkRaw` directly — the case M3's note says MUST prefault itself.
+    # THE PREFAULT (the hazard carried forward from the wait word). On macOS a park
+    # on a page this process has not touched fails INSTANTLY with EFAULT, which
+    # reads as "the primitive does not work" rather than as a paging detail. This
+    # consumer reaches for `parkRaw` directly — the case `shm_lease/waitword` says
+    # MUST prefault itself.
     #
     # BE HONEST ABOUT WHAT THIS CALL IS WORTH HERE: it is BELT AND BRACES, not the
     # guard. Removing it was mutation-tested and changed NOTHING, because the wait
@@ -1053,8 +1062,8 @@ when obsRingSupported:
     # `tests/test_shm_lease_obsring.nim`), and steps 2 and 3 below load the value and
     # RMW the waiter count. The call stays because it makes the requirement explicit
     # and survives a future reordering of those steps; the claim that it is
-    # load-bearing here would be false, and M3's record says such a claim must be
-    # checked by mutation rather than assumed.
+    # load-bearing here would be false, and such a claim must be checked by
+    # mutation rather than assumed.
     prefaultWaitWord(r.base, r.waitOff)
     while true:
       if r.pendingCount() > 0: return owrReady        # step 1 — no syscall
@@ -1089,9 +1098,9 @@ when obsRingSupported:
     ## Position-independence audit: no 8-byte-aligned word in the header, the wait
     ## block or the ring header may fall inside THIS mapping's address window, which
     ## is what a leaked absolute pointer would look like. A HEURISTIC, exactly as
-    ## M2's and M3's are (a record payload could in principle collide with an
-    ## address, which is why the slot area is excluded and why the primary proof is
-    ## the differing-bases gate).
+    ## the lease and wait segments' checks are (a record payload could in principle
+    ## collide with an address, which is why the slot area is excluded and why the
+    ## primary proof is the differing-bases gate).
     if not r.available: return false
     let lo = cast[uint](r.base)
     let hi = lo + uint(r.size)
@@ -1108,7 +1117,7 @@ else:
   # Compiles everywhere, reports unavailable everywhere. WINDOWS LANDS HERE, and the
   # gap is RECORDED rather than silently omitted: `just lint` cross-checks this arm
   # with `nim check --os:windows`, so the "reports unavailable elsewhere" promise
-  # cannot bit-rot. See the structures spec §Windows for the destination — a
+  # cannot bit-rot. The intended Windows design is a
   # file-backed `CreateFileMappingW` region plus per-slot named auto-reset events,
   # with the 64 KiB ALLOCATION GRANULARITY (not the page size) governing any fixed
   # base.

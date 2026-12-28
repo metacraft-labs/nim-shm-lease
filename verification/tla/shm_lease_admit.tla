@@ -1,40 +1,42 @@
 ------------------------------ MODULE shm_lease_admit ------------------------------
 (***************************************************************************)
-(* M6 — THE ADMISSION POLICY, AND WHETHER A LARGE CLAIM EVER GETS IN.      *)
+(* THE ANTI-STARVATION POLICY, AND WHETHER A LARGE CLAIM EVER GETS IN.      *)
 (*                                                                         *)
 (* SCOPE, STATED FIRST BECAUSE IT IS THE WHOLE REASON THIS IS A SEPARATE   *)
-(* MODULE FROM `shm_lease_combine`. MV2 models the flat-combining PROTOCOL: *)
+(* MODULE FROM `shm_lease_combine`. The combiner model covers the PROTOCOL: *)
 (* the role word, the epoch fence, the commit CAS, publication, the steal   *)
 (* path and death at every program counter. It says nothing about WHICH     *)
-(* pending request a round decides in favour of, because M5's policy was    *)
-(* first fit and there was nothing to say. M6 adds a POLICY, and the        *)
-(* property it has to establish is a LIVENESS one — a large claim is        *)
-(* eventually admitted under a storm of small ones — which is orthogonal to *)
-(* everything MV2 checks and which would multiply MV2's already 1.3-million *)
-(* state graph by a fairness-checked temporal property and a requeue        *)
-(* action.                                                                  *)
+(* pending request a round decides in favour of, because the arbiter's      *)
+(* original policy was first fit and there was nothing to say. The          *)
+(* anti-starvation work adds a POLICY, and the property it has to establish *)
+(* is a LIVENESS one — a large claim is eventually admitted under a storm   *)
+(* of small ones — which is orthogonal to everything the combiner model     *)
+(* checks and which would multiply its already 1.3-million state graph by a *)
+(* fairness-checked temporal property and a requeue action.                 *)
 (*                                                                         *)
 (* So this module abstracts the combine round to ONE ATOMIC ACTION, which   *)
-(* is exactly what MV2 proves the commit CAS linearises it to, and models   *)
-(* what MV2 deliberately does not: requests that stay PENDING across rounds,*)
-(* capacity that is RELEASED, arrival order, and a reservation.             *)
+(* is exactly what the combiner model proves the commit CAS linearises it   *)
+(* to, and models what that model deliberately does not: requests that stay *)
+(* PENDING across rounds, capacity that is RELEASED, arrival order, and a   *)
+(* reservation.                                                             *)
 (*                                                                         *)
 (* WHAT IT THEREFORE DOES NOT COVER, so nobody reads more into a green run: *)
 (* no role, no epoch, no steal, no death, no publication — those are        *)
-(* `shm_lease_combine.tla`, and M6 changes none of them. Conversely MV2     *)
-(* still has no release action and no requeue, and that debt is recorded    *)
-(* rather than discharged here: a model with BOTH would be the right thing  *)
-(* to build before M7 puts reclamation on the ledger entry.                 *)
+(* `shm_lease_combine.tla`, and the policy changes none of them. Conversely *)
+(* the combiner model still has no release action and no requeue, and that  *)
+(* debt is recorded rather than discharged here: a model with BOTH would be *)
+(* the right thing to build before reclamation touches the ledger entry.    *)
 (*                                                                         *)
 (* ===================================================================== *)
 (* THE WORKLOAD, AND WHY IT IS SHAPED LIKE THIS                           *)
 (* ===================================================================== *)
 (*                                                                         *)
 (* A small claimer may hold up to `MaxHold` grants at once and may publish  *)
-(* its next request while still holding — that is the OVERLAP the M6 gate's *)
-(* harness uses, and it is what makes memory pressure persistent instead of *)
-(* sawtoothed. It gives capacity back through two separate actions, and the *)
-(* difference between them is the entire liveness argument:                 *)
+(* its next request while still holding — that is the OVERLAP the policy    *)
+(* gate's harness uses, and it is what makes memory pressure persistent     *)
+(* instead of sawtoothed. It gives capacity back through two separate       *)
+(* actions, and the difference between them is the entire liveness          *)
+(* argument:                                                                *)
 (*                                                                         *)
 (*   `ReleaseReplaced` — it holds MaxHold grants, so its replacement has    *)
 (*     arrived and it drops the old one. Enabled only when the round HAS    *)
@@ -63,10 +65,10 @@ CONSTANTS
     LargeWant,     \* ...and the large one
     Capacity,      \* the machine budget
     MaxHold,       \* how many grants a small claimer may hold at once
-    SlotSeq,       \* every process in SLOT order, which is the order M5 scanned
-    Reserve,       \* M6 rule 2: the first request a round cannot grant holds its
+    SlotSeq,       \* every process in SLOT order, the arbiter's original scan
+    Reserve,       \* policy rule 2: the first request a round cannot grant holds its
                    \* capacity idle for the rest of that round
-    ArrivalOrder   \* M6 rule 1: the scan runs oldest-first rather than by slot
+    ArrivalOrder   \* policy rule 1: the scan runs oldest-first rather than by slot
 
 Procs == Smalls \union {Large}
 Want(p) == IF p = Large THEN LargeWant ELSE SmallWant
@@ -106,9 +108,10 @@ FilterSeq(sq, S) ==
 (* Returns <<granted set, did the reservation cost anybody>>.               *)
 (*                                                                         *)
 (* `free` is `capacity - held` decremented by this round's own proposals,   *)
-(* which is MV2's `CountOwnProposals` carried forward — a round whose fit   *)
-(* test ignores its own grants overcommits, and that is already a           *)
-(* required-to-fail configuration over there rather than a second one here. *)
+(* which is the combiner model's `CountOwnProposals` carried forward — a    *)
+(* round whose fit test ignores its own grants overcommits, and that is     *)
+(* already a required-to-fail configuration over there rather than a        *)
+(* second one here.                                                         *)
 (*                                                                         *)
 (* `reserved` is ZERO until the first request the scan cannot grant, and is *)
 (* that request's `want` from then on. AT MOST ONE HEAD PER ROUND: reserving*)
@@ -149,7 +152,7 @@ Publish(p) ==
     /\ UNCHANGED <<held, blocked>>
 
 \* ONE COMBINE ROUND, atomically. A round that would decide nothing does not
-\* run at all — the role gate `RunQuota-Shared-Memory-Structures.md` requires,
+\* run at all — the role gate: a client takes the role only when there is work,
 \* and the reason the arbiter burns no epoch while it holds capacity idle.
 Round ==
     /\ Grants # {}
@@ -219,11 +222,12 @@ QueueIsPending ==
     /\ Len(queue) = Cardinality(pend)
 
 (***************************************************************************)
-(* LIVENESS — the property M6 exists to establish, and the one every        *)
+(* LIVENESS — what the policy exists to establish, and the one every        *)
 (* mutation is required to break.                                           *)
 (***************************************************************************)
 
-\* SM-4: the large claim is eventually admitted. Green under the shipping
+\* EVENTUAL ADMISSION: the large claim is eventually admitted (this is not a
+\* bound on the wait; no model here checks one). Green under the shipping
 \* policy; VIOLATED under each of the three policy mutations.
 LargeAdmitted == <>(held[Large] > 0)
 

@@ -1,6 +1,6 @@
 X86 seqlock-publish-vs-read-x86
 (*
- * MV3 PAIR (a) ON x86-TSO, SHIPPED SHAPE.
+ * SEQLOCK PAIR (a) ON x86-TSO, SHIPPED SHAPE.
  *
  * On TSO a release store and an acquire load are PLAIN MOVs -- the compiler emits
  * no barrier for either -- so this file and

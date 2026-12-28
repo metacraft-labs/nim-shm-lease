@@ -1,4 +1,4 @@
-## Unit + negative-control suite for `nim-shm-lease` (campaign M2).
+## Unit + negative-control suite for `nim-shm-lease`'s packed-budget claim.
 ##
 ## MOCKS: none. Per the workspace policy every test here runs against the real
 ## filesystem, real `mmap(MAP_SHARED)` segments, and real processes; there is no
@@ -133,8 +133,8 @@ suite "segment creation, publication and guards":
     check l.noOvercommitAnywhere()
 
     # Anchor: boot id + owner pid + owner process START TIME. Start time is the
-    # field that will defeat pid reuse in M7; it is recorded from M2 so the
-    # discipline is not a retrofit.
+    # field that defeats pid reuse during reclamation; it is recorded from the
+    # first segment format on so the discipline is not a retrofit.
     check l.creatorBootId() == bootId()
     check l.ownerPid() == uint64(getpid())
     check l.ownerStartTime() != 0'u64
@@ -370,7 +370,7 @@ suite "anchoring: boot id + owner pid + process START TIME":
     check bootId() == bootId()
 
 # ---------------------------------------------------------------------------
-suite "position independence (SM-7) in one process":
+suite "position independence in one process":
   test "a second mapping at a DELIBERATELY chosen base sees the same budget":
     let path = freshPath("mapfixed")
     defer: cleanup(path)
@@ -416,8 +416,8 @@ suite "position independence (SM-7) in one process":
     defer: cleanup(path)
     var l = createLeaseSegment(path, [vec(1, 1, 1, 1)])
     check l.storedPointerCheck()
-    # Forge exactly the bug SM-7 forbids: an absolute pointer into this mapping,
-    # stored inside the segment.
+    # Forge exactly the bug position independence forbids: an absolute pointer
+    # into this mapping, stored inside the segment.
     l.writeProbeWord(cast[uint64](l.mappedBase()))
     check not l.storedPointerCheck()
     expect AssertionDefect:
@@ -435,9 +435,10 @@ suite "platform arm":
       check shmLeaseSupported
     else:
       # The portable no-op arm: everything reports unavailable so a caller
-      # degrades instead of failing. Windows lands here — per the design spec the
-      # Windows transport is deferred (`WaitOnAddress` is within-process only, so
-      # M3's wake path needs named kernel objects). See the README capability record.
+      # degrades instead of failing. Windows lands here — the Windows transport
+      # is deferred (`WaitOnAddress` is within-process only, so the cross-process
+      # wake path needs named kernel objects). See the README capability record.
+
       check not shmLeaseSupported
       let path = freshPath("noop")
       var l = createLeaseSegment(path, [vec(1, 1, 1, 1)])
